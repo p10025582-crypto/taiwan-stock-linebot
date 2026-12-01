@@ -49,7 +49,6 @@ def is_schedule_blocked():
 def is_trading_day():
     """向證交所官方 FMTQIK 報表確認今天是否有實際開盤交易（週末與 API 異常一律不推播）"""
     today = get_tw_now().date()
-    # 先直接排除週六(5)與週日(6)
     if today.weekday() >= 5:
         print("今日為週末休市日，取消推播。")
         return False
@@ -362,6 +361,17 @@ def get_histock_three_and_futures_5days():
         print(f"HiStock 現貨/期貨抓取異常: {e}")
     return inst_map, inst_num_map, futures_map, futures_num_map
 
+def _parse_md_from_any_date_str(d_str):
+    """相容 '20261130'、'1151130'、'115/11/30'、'2026-11-30' 等各種日期格式，統一轉為 'MM/DD'"""
+    s = str(d_str).strip()
+    m_sep = re.search(r'(\d{1,2})[/-](\d{1,2})$', s)
+    if m_sep:
+        return f"{int(m_sep.group(1)):02d}/{int(m_sep.group(2)):02d}"
+    digits = re.sub(r'\D', '', s)
+    if len(digits) >= 6:
+        return f"{int(digits[-4:-2]):02d}/{int(digits[-2:]):02d}"
+    return None
+
 def _fetch_otc_margin_billion_table(headers):
     """
     第一順位：直接抓取已結算好全市場「上櫃融資餘額（億元）」的現成總表，
@@ -389,13 +399,11 @@ def _fetch_otc_margin_billion_table(headers):
                 for row in tbl.find_all("tr")[1:]:
                     tds = [td.get_text(strip=True) for td in row.find_all(["td", "th"])]
                     if len(tds) >= 2:
-                        m_date = re.search(r'(\d{1,2})[/-](\d{1,2})', tds[0])
-                        if m_date:
-                            m_d = f"{int(m_date.group(1)):02d}/{int(m_date.group(2)):02d}"
+                        m_d = _parse_md_from_any_date_str(tds[0])
+                        if m_d:
                             clean_v = tds[1].replace(",", "").replace("億", "").strip()
                             try:
                                 v_f = float(clean_v)
-                                # 上櫃融資餘額合理範圍（防呆 >= 300 億，且排除超過 2800 億的上市數字）
                                 if 300 <= v_f <= 2800:
                                     otc_table_map[m_d] = round(v_f, 1)
                             except ValueError:
@@ -487,6 +495,7 @@ def _get_tpex_close_price_map(headers):
 def _extract_tpex_otc_margin_from_openapi(headers):
     """
     第三順位備援：解析櫃買中心官方 OpenAPI (tpex_mainboard_margin_balance) 的最新上櫃融資餘額總計（億元）。
+    已支援民國年斜線日期格式（例如 '115/11/30'）。
     """
     result_map = {}
     url_openapi = "https://www.tpex.org.tw/openapi/v1/tpex_mainboard_margin_balance"
@@ -525,13 +534,13 @@ def _extract_tpex_otc_margin_from_openapi(headers):
                             except ValueError:
                                 pass
 
-                    if not d_str or len(d_str) < 6 or bal_val is None or bal_val <= 0:
+                    m_d = _parse_md_from_any_date_str(d_str)
+                    if not m_d or bal_val is None or bal_val <= 0:
                         continue
 
                     if (close_val is None or close_val <= 0) and code in close_map:
                         close_val = close_map[code]
 
-                    m_d = f"{int(d_str[-4:-2]):02d}/{int(d_str[-2:]):02d}"
                     if close_val is not None and close_val > 0 and bal_val < 500000:
                         sum_by_date[m_d] = sum_by_date.get(m_d, 0.0) + (bal_val * 1000.0 * close_val) / 100000000.0
                     else:
@@ -582,9 +591,8 @@ def get_margin_balance_5days():
                     for row in tbl.find_all("tr")[1:]:
                         tds = [td.get_text(strip=True) for td in row.find_all(["td", "th"])]
                         if len(tds) >= 2:
-                            m_date = re.search(r'(\d{1,2})[/-](\d{1,2})', tds[0])
-                            if m_date:
-                                m_d = f"{int(m_date.group(1)):02d}/{int(m_date.group(2)):02d}"
+                            m_d = _parse_md_from_any_date_str(tds[0])
+                            if m_d:
                                 clean_v = tds[1].replace(",", "").replace("億", "").strip()
                                 try:
                                     v_f = float(clean_v)
@@ -627,15 +635,18 @@ def get_margin_balance_5days():
             except Exception as e:
                 print(f"日期 {d_str} 補齊上櫃融資異常: {e}")
 
-    # 第三順位：若前兩道仍未取得最新一日，才用 OpenAPI 估算並加上防重複舊值鎖
-    if filtered_days and filtered_days[0] not in otc_margin:
+    # 第三順位：若前兩道仍未取得最新一日或缺漏日，用 OpenAPI 估算並加上防重複舊值鎖
+    missing_days = [d for d in filtered_days if d not in otc_margin]
+    if missing_days:
         openapi_res = _extract_tpex_otc_margin_from_openapi(headers)
         for m_d, val in openapi_res.items():
-            prev_val = otc_margin.get(filtered_days[1]) if len(filtered_days) > 1 else None
-            if prev_val is None or abs(val - prev_val) >= 0.2:
-                otc_margin[m_d] = val
-            else:
-                print(f"防重複舊值鎖啟動：OpenAPI 數值 {val} 與前一日 {prev_val} 相同，略過寫入。")
+            if m_d in missing_days:
+                idx_m = filtered_days.index(m_d)
+                prev_val = otc_margin.get(filtered_days[idx_m + 1]) if idx_m + 1 < len(filtered_days) else None
+                if prev_val is None or abs(val - prev_val) >= 0.2:
+                    otc_margin[m_d] = val
+                else:
+                    print(f"防重複舊值鎖啟動：OpenAPI 數值 {val} 與前一日 {prev_val} 相同，略過寫入。")
 
     # 第四順位：將最新累積的上櫃融資餘額存回本地 JSON（保留最近 15 筆）
     if otc_margin:
