@@ -99,7 +99,7 @@ def send_line_broadcast(text, image_url=None):
         return False
 
 def get_twse_market_data_and_bias():
-    """抓取大盤成交量與近 5 日 5MA 乖離率（具備跨月份自動拼接功能）"""
+    """抓取大盤成交量、近 5 日 5MA 乖離率，以及當日加權指數收盤/漲跌/漲跌%"""
     today = get_tw_now().date()
     date_str = today.strftime("%Y%m%d")
     headers = {"User-Agent": "Mozilla/5.0"}
@@ -107,6 +107,7 @@ def get_twse_market_data_and_bias():
     twse_days_list = []
     bias_map = {}
     bias_num_map = {}
+    taiex_info = None  # {"close": float, "chg": float, "pct": float}
 
     today_pure_billion = None
     try:
@@ -115,14 +116,34 @@ def get_twse_market_data_and_bias():
         if res_mi.get("stat") == "OK":
             tables = res_mi.get("tables", [])
             for tbl in tables:
-                if "市場成交資訊" in tbl.get("title", ""):
+                title = tbl.get("title", "")
+                if "市場成交資訊" in title:
                     for row in tbl.get("data", []):
                         if "1.成交金額" in str(row[0]):
                             val_str = str(row[1]).replace(",", "").strip()
                             today_pure_billion = round(float(val_str) / 100000000, 1)
                             break
+                elif "價格指數" in title:
+                    for row in tbl.get("data", []):
+                        if "發行量加權股價指數" in str(row[0]):
+                            try:
+                                c_val = float(str(row[1]).replace(",", "").strip())
+                                sign_str = str(row[2]).strip()
+                                diff_val = float(str(row[3]).replace(",", "").strip())
+                                pct_val = float(str(row[4]).replace(",", "").replace("%", "").strip())
+                                if "-" in sign_str or "green" in sign_str.lower():
+                                    diff_val = -abs(diff_val)
+                                    pct_val = -abs(pct_val)
+                                taiex_info = {
+                                    "close": round(c_val, 2),
+                                    "chg": round(diff_val, 2),
+                                    "pct": round(pct_val, 2)
+                                }
+                            except Exception:
+                                pass
+                            break
     except Exception as e:
-        print(f"MI_INDEX 成交量抓取異常: {e}")
+        print(f"MI_INDEX 抓取異常: {e}")
 
     all_rows = []
     try:
@@ -161,6 +182,17 @@ def get_twse_market_data_and_bias():
 
             closes = [float(str(r[4]).replace(",", "").strip()) for r in all_rows]
             dates = [str(r[0]) for r in all_rows]
+
+            if not taiex_info and len(closes) >= 2:
+                curr_c = closes[-1]
+                prev_c = closes[-2]
+                diff_c = curr_c - prev_c
+                pct_c = (diff_c / prev_c) * 100.0 if prev_c > 0 else 0.0
+                taiex_info = {
+                    "close": round(curr_c, 2),
+                    "chg": round(diff_c, 2),
+                    "pct": round(pct_c, 2)
+                }
             
             calc_len = min(5, len(all_rows) - 4)
             for i in range(len(all_rows) - calc_len, len(all_rows)):
@@ -176,7 +208,92 @@ def get_twse_market_data_and_bias():
     except Exception as e:
         print(f"大盤資料與乖離率解析異常: {e}")
 
-    return turnover_map, twse_days_list, bias_map, bias_num_map
+    return turnover_map, twse_days_list, bias_map, bias_num_map, taiex_info
+
+def get_otc_index_today():
+    """抓取當日櫃買指數收盤、漲跌點數與漲跌%（櫃買中心官方 OpenAPI 優先，Yahoo Finance 備援）"""
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+    }
+    # 通道 1：櫃買中心官方盤後櫃買指數 OpenAPI
+    try:
+        url_tpex = "https://www.tpex.org.tw/openapi/v1/tpex_index"
+        res = requests.get(url_tpex, headers=headers, timeout=12)
+        if res.status_code == 200:
+            items = res.json()
+            if isinstance(items, list) and len(items) > 0:
+                latest = items[-1]
+                close_v = None
+                chg_v = None
+                for k, v in latest.items():
+                    kl = k.lower()
+                    vs = str(v).replace(",", "").replace("+", "").strip()
+                    if ("close" in kl and "prev" not in kl) or ("收盤" in k):
+                        try:
+                            close_v = float(vs)
+                        except ValueError:
+                            pass
+                    elif ("change" in kl and "pct" not in kl and "rate" not in kl) or ("漲跌" in k and "%" not in k and "幅" not in k):
+                        try:
+                            chg_v = float(vs)
+                        except ValueError:
+                            pass
+                if close_v is not None and close_v > 0:
+                    if chg_v is None and len(items) >= 2:
+                        prev_item = items[-2]
+                        for k, v in prev_item.items():
+                            if ("close" in k.lower() and "prev" not in k.lower()) or ("收盤" in k):
+                                try:
+                                    prev_c = float(str(v).replace(",", "").strip())
+                                    chg_v = close_v - prev_c
+                                except ValueError:
+                                    pass
+                    chg_v = chg_v if chg_v is not None else 0.0
+                    prev_close = close_v - chg_v
+                    pct_v = (chg_v / prev_close) * 100.0 if prev_close > 0 else 0.0
+                    return {
+                        "close": round(close_v, 2),
+                        "chg": round(chg_v, 2),
+                        "pct": round(pct_v, 2)
+                    }
+    except Exception as e:
+        print(f"櫃買指數 OpenAPI 抓取異常: {e}")
+
+    # 通道 2：Yahoo Finance (^TWOII)
+    try:
+        url_yf = "https://query1.finance.yahoo.com/v8/finance/chart/%5ETWOII?range=5d&interval=1d"
+        res_yf = requests.get(url_yf, headers=headers, timeout=12)
+        if res_yf.status_code == 200:
+            j = res_yf.json()
+            res_obj = j.get("chart", {}).get("result", [{}])[0]
+            closes = [c for c in res_obj.get("indicators", {}).get("quote", [{}])[0].get("close", []) if c is not None]
+            if len(closes) >= 2:
+                curr_c = float(closes[-1])
+                prev_c = float(closes[-2])
+                diff_c = curr_c - prev_c
+                pct_c = (diff_c / prev_c) * 100.0 if prev_c > 0 else 0.0
+                return {
+                    "close": round(curr_c, 2),
+                    "chg": round(diff_c, 2),
+                    "pct": round(pct_c, 2)
+                }
+            meta = res_obj.get("meta", {})
+            c_price = meta.get("regularMarketPrice")
+            p_close = meta.get("chartPreviousClose") or meta.get("previousClose")
+            if c_price and p_close:
+                curr_c = float(c_price)
+                prev_c = float(p_close)
+                diff_c = curr_c - prev_c
+                pct_c = (diff_c / prev_c) * 100.0 if prev_c > 0 else 0.0
+                return {
+                    "close": round(curr_c, 2),
+                    "chg": round(diff_c, 2),
+                    "pct": round(pct_c, 2)
+                }
+    except Exception as e:
+        print(f"櫃買指數 Yahoo 備援異常: {e}")
+
+    return None
 
 def get_taifex_fx_rate_5days():
     """抓取近 5 日新台幣/美元匯率及漲跌（央行優先、期交所次之、Yahoo Finance 殿後）"""
@@ -430,7 +547,6 @@ def _extract_tpex_total_billion_from_json(j_data):
                 if c_clean.isdigit() and int(c_clean) > 3000000:
                     big_nums.append(int(c_clean))
             if big_nums:
-                # 仟元轉億元（除以 100,000）
                 otc_b = round(max(big_nums) / 100000.0, 1)
                 if 300 <= otc_b <= 2800:
                     return otc_b
@@ -462,7 +578,6 @@ def _fetch_tpex_daily_margin_web(target_date, headers):
     req_h["Referer"] = "https://www.tpex.org.tw/zh-tw/mainboard/trading/margin-trading/transactions.html"
     req_h["X-Requested-With"] = "XMLHttpRequest"
 
-    # 通道 2A：新版櫃買官網帶日期參數 GET 直連（支援歷史日期查詢）
     try:
         url_get = f"https://www.tpex.org.tw/www/zh-tw/margin/balance?date={d_west}&id=&response=json"
         res_get = requests.get(url_get, headers=req_h, timeout=12)
@@ -474,7 +589,6 @@ def _fetch_tpex_daily_margin_web(target_date, headers):
     except Exception as e:
         print(f"櫃買中心 GET 歷史查詢 [{m_d}] 異常: {e}")
 
-    # 通道 2B：新版櫃買官網 POST 帶日期查詢
     try:
         url_post = "https://www.tpex.org.tw/www/zh-tw/margin/balance"
         res_post = requests.post(url_post, data={"date": d_west, "id": "", "response": "json"}, headers=req_h, timeout=12)
@@ -486,7 +600,6 @@ def _fetch_tpex_daily_margin_web(target_date, headers):
     except Exception as e:
         print(f"櫃買中心 POST 歷史查詢 [{m_d}] 異常: {e}")
 
-    # 通道 2C：櫃買中心信用交易統計總表（民國日期參數）
     try:
         url_old = f"https://www.tpex.org.tw/web/stock/margin_trading/margin_balance/margin_bal_result.php?l=zh-tw&o=json&d={d_roc}"
         res2 = requests.get(url_old, headers=req_h, timeout=12)
@@ -726,12 +839,101 @@ def draw_card_box(fig, x, y, w, h, title, bg_color="#FFFFFF", header_color="#007
         va="center", ha="left", zorder=3
     )
 
-def generate_dashboard_chart(twse_days_list, turnover_map, inst_num_map, fx_raw_map, futures_num_map, bias_num_map, margin_days, tse_margin, otc_margin):
+def draw_index_summary_card(fig, cx, cy, cw, ch, taiex_info, otc_info):
     """
-    繪製清亮冰藍資訊圖卡風格（緊湊比例 10 x 12.6，6 大核心指標）：
-    - 第 1、2 層雙欄（成交量、三大法人、匯率、外資期貨淨空單）
-    - 第 3 層全寬橫幅（5MA乖離率）
-    - 第 4 層全寬堆疊橫條圖（上市＋上櫃融資餘額）
+    繪製「1. 當日大盤及櫃買收盤指數」卡片（提案 A：上下雙區塊大字體戰情看板，左指數、右漲跌膠囊）
+    """
+    header_h = 0.038
+    body_top = cy + ch - header_h
+    body_bottom = cy
+    mid_y = (body_top + body_bottom) / 2.0
+
+    # 中間水平分隔線
+    fig.lines.append(plt.Line2D(
+        [cx + 0.022, cx + cw - 0.022], [mid_y, mid_y],
+        color="#E2E8F0", linewidth=1.2, transform=fig.transFigure, zorder=4
+    ))
+
+    items = [
+        ("加權指數", taiex_info, (body_top + mid_y) / 2.0),
+        ("櫃買指數", otc_info,   (mid_y + body_bottom) / 2.0)
+    ]
+
+    for label, info, row_center_y in items:
+        # 左側上方小標題（例如：加權指數）
+        fig.text(
+            cx + 0.024, row_center_y + 0.017, label,
+            fontsize=10.5, fontweight="bold", color="#475569",
+            va="center", ha="left", zorder=5
+        )
+
+        if info and info.get("close") is not None:
+            close_val = info["close"]
+            chg_val = info["chg"]
+            pct_val = info["pct"]
+
+            if chg_val > 0.001:
+                main_color = "#E11D48"   # 台股紅（上漲）
+                pill_bg = "#FFF1F2"
+                pill_edge = "#FECDD3"
+                arrow = "▲"
+            elif chg_val < -0.001:
+                main_color = "#059669"   # 台股綠（下跌）
+                pill_bg = "#ECFDF5"
+                pill_edge = "#A7F3D0"
+                arrow = "▼"
+            else:
+                main_color = "#475569"
+                pill_bg = "#F8FAFC"
+                pill_edge = "#CBD5E1"
+                arrow = "―"
+
+            # 左側下方特大收盤點數
+            fig.text(
+                cx + 0.024, row_center_y - 0.014, f"{close_val:,.2f}",
+                fontsize=20, fontweight="bold", color=main_color,
+                va="center", ha="left", zorder=5
+            )
+
+            # 右側漲跌點數與漲跌%膠囊
+            pill_w = 0.215
+            pill_h = 0.044
+            pill_x = cx + cw - pill_w - 0.020
+            pill_y = row_center_y - pill_h / 2.0
+            pill = FancyBboxPatch(
+                (pill_x, pill_y), pill_w, pill_h,
+                boxstyle="round,pad=0,rounding_size=0.010",
+                facecolor=pill_bg, edgecolor=pill_edge, linewidth=1.0,
+                transform=fig.transFigure, zorder=4
+            )
+            fig.patches.append(pill)
+
+            fig.text(
+                pill_x + pill_w / 2.0, row_center_y + 0.009,
+                f"{arrow} {chg_val:+,.2f}",
+                fontsize=11.0, fontweight="bold", color=main_color,
+                va="center", ha="center", zorder=5
+            )
+            fig.text(
+                pill_x + pill_w / 2.0, row_center_y - 0.011,
+                f"({pct_val:+.2f}%)",
+                fontsize=10.5, fontweight="bold", color=main_color,
+                va="center", ha="center", zorder=5
+            )
+        else:
+            fig.text(
+                cx + 0.024, row_center_y - 0.014, "結算中",
+                fontsize=16, fontweight="bold", color="#64748B",
+                va="center", ha="left", zorder=5
+            )
+
+def generate_dashboard_chart(twse_days_list, turnover_map, inst_num_map, fx_raw_map, futures_num_map, bias_num_map, margin_days, tse_margin, otc_margin, taiex_info, otc_info):
+    """
+    繪製清亮冰藍資訊圖卡風格（緊湊比例 10 x 12.6，7 大核心指標）：
+    - 第 1 層雙欄：1. 當日大盤及櫃買收盤指數（提案 A） ｜ 2. 近5日大盤成交量
+    - 第 2 層雙欄：3. 近5日三大法人買賣超 ｜ 4. 近5日新台幣/美元匯率
+    - 第 3 層雙欄：5. 近5日台指期外資未平倉淨空單 ｜ 6. 近5日大盤5MA乖離率 (半寬)
+    - 第 4 層全寬：7. 近5日上市及上櫃融資餘額 [前一日基準 · 堆疊總覽]
     """
     os.makedirs("charts", exist_ok=True)
     output_path = "charts/daily_chart.png"
@@ -774,25 +976,28 @@ def generate_dashboard_chart(twse_days_list, turnover_map, inst_num_map, fx_raw_
     col_w = 0.445
     left_x = 0.04
     right_x = 0.515
-    row_h = 0.208
-    y_row1 = 0.700
-    y_row2 = 0.474
-    y_row3 = 0.264
-    row3_h = 0.192
-    y_row4 = 0.054
-    row4_h = 0.192
+    row_h = 0.205
+    y_row1 = 0.704
+    y_row2 = 0.482
+    y_row3 = 0.260
+    y_row4 = 0.052
+    row4_h = 0.190
 
     cards_meta = [
-        (left_x,  y_row1, col_w, row_h,  "1. 近5日大盤成交量 (億)"),
-        (right_x, y_row1, col_w, row_h,  "2. 近5日三大法人買賣超 (億)"),
-        (left_x,  y_row2, col_w, row_h,  "3. 近5日新台幣/美元匯率 (紅:貶 / 綠:升)"),
-        (right_x, y_row2, col_w, row_h,  "4. 近5日台指期外資未平倉淨空單 (口)"),
-        (left_x,  y_row3, 0.92,  row3_h, "5. 近5日大盤5MA乖離率 (%)"),
-        (left_x,  y_row4, 0.92,  row4_h, "6. 近5日上市及上櫃融資餘額 [前一日基準 · 堆疊總覽] (億)")
+        (left_x,  y_row1, col_w, row_h,  "1. 當日大盤及櫃買收盤指數"),
+        (right_x, y_row1, col_w, row_h,  "2. 近5日大盤成交量 (億)"),
+        (left_x,  y_row2, col_w, row_h,  "3. 近5日三大法人買賣超 (億)"),
+        (right_x, y_row2, col_w, row_h,  "4. 近5日新台幣/美元匯率 (紅:貶 / 綠:升)"),
+        (left_x,  y_row3, col_w, row_h,  "5. 近5日台指期外資未平倉淨空單 (口)"),
+        (right_x, y_row3, col_w, row_h,  "6. 近5日大盤5MA乖離率 (%)"),
+        (left_x,  y_row4, 0.92,  row4_h, "7. 近5日上市及上櫃融資餘額 [前一日基準 · 堆疊總覽] (億)")
     ]
 
     for cx, cy, cw, ch, ctitle in cards_meta:
         draw_card_box(fig, cx, cy, cw, ch, ctitle, header_color=HEADER_TEAL)
+
+    # --- 1. 左上：當日大盤及櫃買收盤指數（提案 A） ---
+    draw_index_summary_card(fig, left_x, y_row1, col_w, row_h, taiex_info, otc_info)
 
     days_rev = list(reversed(twse_days_list))
 
@@ -811,83 +1016,83 @@ def generate_dashboard_chart(twse_days_list, turnover_map, inst_num_map, fx_raw_
         ax.spines['bottom'].set_color("#CBD5E1")
         return ax
 
-    # --- 1. 左上：近5日大盤成交量 ---
-    ax1 = create_inner_ax(left_x, y_row1, col_w, row_h)
-    vals1 = [turnover_map.get(d, 0) for d in days_rev]
-    bars1 = ax1.barh(days_rev, vals1, color=BLUE_MAIN, height=0.56)
-    max_v1 = max(vals1) if vals1 else 1000
-    ax1.set_xlim(0, max_v1 * 1.32)
-    for bar, v in zip(bars1, vals1):
-        ax1.text(v + max_v1 * 0.025, bar.get_y() + bar.get_height()/2, f"{v:,.1f}", va="center", ha="left", color=TEXT_DARK, fontsize=10, fontweight="bold")
-
-    # --- 2. 右上：近5日三大法人買賣超 ---
+    # --- 2. 右上：近5日大盤成交量 ---
     ax2 = create_inner_ax(right_x, y_row1, col_w, row_h)
-    vals2 = [inst_num_map.get(d, 0) for d in days_rev]
-    colors2 = [RED_BAR if v >= 0 else GREEN_BAR for v in vals2]
-    bars2 = ax2.barh(days_rev, vals2, color=colors2, height=0.56)
-    ax2.axvline(0, color="#64748B", linewidth=1)
-    max_abs2 = max([abs(v) for v in vals2]) if vals2 else 500
-    max_abs2 = max(max_abs2, 100)
-    ax2.set_xlim(-max_abs2 * 1.55, max_abs2 * 1.55)
+    vals2 = [turnover_map.get(d, 0) for d in days_rev]
+    bars2 = ax2.barh(days_rev, vals2, color=BLUE_MAIN, height=0.56)
+    max_v2 = max(vals2) if vals2 else 1000
+    ax2.set_xlim(0, max_v2 * 1.32)
     for bar, v in zip(bars2, vals2):
-        offset = max_abs2 * 0.05 if v >= 0 else -max_abs2 * 0.05
-        ha_align = "left" if v >= 0 else "right"
-        ax2.text(v + offset, bar.get_y() + bar.get_height()/2, f"{v:+,.1f}", va="center", ha=ha_align, color=TEXT_DARK, fontsize=10, fontweight="bold")
+        ax2.text(v + max_v2 * 0.025, bar.get_y() + bar.get_height()/2, f"{v:,.1f}", va="center", ha="left", color=TEXT_DARK, fontsize=10, fontweight="bold")
 
-    # --- 3. 第二層左：近5日新台幣/美元匯率 ---
+    # --- 3. 第二層左：近5日三大法人買賣超 ---
     ax3 = create_inner_ax(left_x, y_row2, col_w, row_h)
+    vals3 = [inst_num_map.get(d, 0) for d in days_rev]
+    colors3 = [RED_BAR if v >= 0 else GREEN_BAR for v in vals3]
+    bars3 = ax3.barh(days_rev, vals3, color=colors3, height=0.56)
+    ax3.axvline(0, color="#64748B", linewidth=1)
+    max_abs3 = max([abs(v) for v in vals3]) if vals3 else 500
+    max_abs3 = max(max_abs3, 100)
+    ax3.set_xlim(-max_abs3 * 1.55, max_abs3 * 1.55)
+    for bar, v in zip(bars3, vals3):
+        offset = max_abs3 * 0.05 if v >= 0 else -max_abs3 * 0.05
+        ha_align = "left" if v >= 0 else "right"
+        ax3.text(v + offset, bar.get_y() + bar.get_height()/2, f"{v:+,.1f}", va="center", ha=ha_align, color=TEXT_DARK, fontsize=10, fontweight="bold")
+
+    # --- 4. 第二層右：近5日新台幣/美元匯率 ---
+    ax4 = create_inner_ax(right_x, y_row2, col_w, row_h)
     fx_rates = [fx_raw_map.get(d, (0, 0))[0] for d in days_rev]
     fx_diffs = [fx_raw_map.get(d, (0, 0))[1] for d in days_rev]
     valid_fx = [r for r in fx_rates if r > 0]
     min_fx = min(valid_fx) - 0.12 if valid_fx else 32.0
     max_fx = max(valid_fx) + 0.35 if valid_fx else 33.5
-    colors3 = [RED_BAR if df > 0.0001 else (GREEN_BAR if df < -0.0001 else "#64748B") for df in fx_diffs]
-    bars3 = ax3.barh(days_rev, [max(0, r - min_fx) for r in fx_rates], left=min_fx, color=colors3, height=0.56)
-    ax3.set_xlim(min_fx, max_fx)
-    for bar, r, df in zip(bars3, fx_rates, fx_diffs):
+    colors4 = [RED_BAR if df > 0.0001 else (GREEN_BAR if df < -0.0001 else "#64748B") for df in fx_diffs]
+    bars4 = ax4.barh(days_rev, [max(0, r - min_fx) for r in fx_rates], left=min_fx, color=colors4, height=0.56)
+    ax4.set_xlim(min_fx, max_fx)
+    for bar, r, df in zip(bars4, fx_rates, fx_diffs):
         if r > 0:
             tag = f"貶{abs(df):.3f}" if df > 0.0001 else (f"升{abs(df):.3f}" if df < -0.0001 else "平")
-            ax3.text(r + (max_fx - min_fx)*0.02, bar.get_y() + bar.get_height()/2, f"{r:.3f}({tag})", va="center", ha="left", color=TEXT_DARK, fontsize=9.5, fontweight="bold")
+            ax4.text(r + (max_fx - min_fx)*0.02, bar.get_y() + bar.get_height()/2, f"{r:.3f}({tag})", va="center", ha="left", color=TEXT_DARK, fontsize=9.5, fontweight="bold")
 
-    # --- 4. 第二層右：近5日台指期外資未平倉淨空單 ---
-    ax4 = create_inner_ax(right_x, y_row2, col_w, row_h)
-    vals4 = [abs(futures_num_map.get(d, 0)) for d in days_rev]
-    bars4 = ax4.barh(days_rev, vals4, color=PURPLE_FUT, height=0.56)
-    max_v4 = max(vals4) if vals4 else 100000
-    ax4.set_xlim(0, max_v4 * 1.42)
-    for bar, d in zip(bars4, days_rev):
+    # --- 5. 第三層左：近5日台指期外資未平倉淨空單 ---
+    ax5 = create_inner_ax(left_x, y_row3, col_w, row_h)
+    vals5 = [abs(futures_num_map.get(d, 0)) for d in days_rev]
+    bars5 = ax5.barh(days_rev, vals5, color=PURPLE_FUT, height=0.56)
+    max_v5 = max(vals5) if vals5 else 100000
+    ax5.set_xlim(0, max_v5 * 1.42)
+    for bar, d in zip(bars5, days_rev):
         raw_f = futures_num_map.get(d, 0)
         label_f = f"空 {abs(raw_f):,}口" if raw_f <= 0 else f"多 {raw_f:,}口"
-        ax4.text(abs(raw_f) + max_v4 * 0.02, bar.get_y() + bar.get_height()/2, label_f, va="center", ha="left", color=TEXT_DARK, fontsize=9.5, fontweight="bold")
+        ax5.text(abs(raw_f) + max_v5 * 0.02, bar.get_y() + bar.get_height()/2, label_f, va="center", ha="left", color=TEXT_DARK, fontsize=9.5, fontweight="bold")
 
-    # --- 5. 第三層全寬：近5日大盤5MA乖離率 ---
-    ax5 = create_inner_ax(left_x, y_row3, 0.92, row3_h, left_pad=0.065, right_pad=0.03)
-    vals5 = [bias_num_map.get(d, 0) for d in days_rev]
-    colors5 = [RED_BAR if v >= 0 else GREEN_BAR for v in vals5]
-    bars5 = ax5.barh(days_rev, vals5, color=colors5, height=0.56)
-    ax5.axvline(0, color="#64748B", linewidth=1)
-    max_abs5 = max([abs(v) for v in vals5]) if vals5 else 5
-    max_abs5 = max(max_abs5, 1.5)
-    ax5.set_xlim(-max_abs5 * 1.35, max_abs5 * 1.35)
-    for bar, v in zip(bars5, vals5):
-        offset = max_abs5 * 0.025 if v >= 0 else -max_abs5 * 0.025
+    # --- 6. 第三層右：近5日大盤5MA乖離率（縮小為半寬） ---
+    ax6 = create_inner_ax(right_x, y_row3, col_w, row_h)
+    vals6 = [bias_num_map.get(d, 0) for d in days_rev]
+    colors6 = [RED_BAR if v >= 0 else GREEN_BAR for v in vals6]
+    bars6 = ax6.barh(days_rev, vals6, color=colors6, height=0.56)
+    ax6.axvline(0, color="#64748B", linewidth=1)
+    max_abs6 = max([abs(v) for v in vals6]) if vals6 else 5
+    max_abs6 = max(max_abs6, 1.5)
+    ax6.set_xlim(-max_abs6 * 1.58, max_abs6 * 1.58)
+    for bar, v in zip(bars6, vals6):
+        offset = max_abs6 * 0.06 if v >= 0 else -max_abs6 * 0.06
         ha_align = "left" if v >= 0 else "right"
-        ax5.text(v + offset, bar.get_y() + bar.get_height()/2, f"{v:+.2f}%", va="center", ha=ha_align, color=TEXT_DARK, fontsize=10, fontweight="bold")
+        ax6.text(v + offset, bar.get_y() + bar.get_height()/2, f"{v:+.2f}%", va="center", ha=ha_align, color=TEXT_DARK, fontsize=10, fontweight="bold")
 
-    # --- 6. 第四層全寬：近5日上市及上櫃融資餘額（平面堆疊橫條圖） ---
-    ax6 = create_inner_ax(left_x, y_row4, 0.92, row4_h, left_pad=0.065, right_pad=0.03)
+    # --- 7. 第四層全寬：近5日上市及上櫃融資餘額（平面堆疊橫條圖） ---
+    ax7 = create_inner_ax(left_x, y_row4, 0.92, row4_h, left_pad=0.065, right_pad=0.03)
     m_days_rev = list(reversed(margin_days)) if margin_days else days_rev
     tse_vals = np.array([tse_margin.get(d, 0) for d in m_days_rev], dtype=float)
     otc_vals = np.array([otc_margin.get(d, 0) for d in m_days_rev], dtype=float)
     totals = tse_vals + otc_vals
 
-    ax6.barh(m_days_rev, tse_vals, color=BLUE_MAIN, height=0.58, label="上市融資餘額")
-    ax6.barh(m_days_rev, otc_vals, left=tse_vals, color=AMBER_OTC, height=0.58, label="上櫃融資餘額")
+    ax7.barh(m_days_rev, tse_vals, color=BLUE_MAIN, height=0.58, label="上市融資餘額")
+    ax7.barh(m_days_rev, otc_vals, left=tse_vals, color=AMBER_OTC, height=0.58, label="上櫃融資餘額")
 
     max_total = max(totals) if len(totals) > 0 and max(totals) > 0 else 6800
-    ax6.set_xlim(0, max_total * 1.24)
+    ax7.set_xlim(0, max_total * 1.24)
 
-    ax6.legend(
+    ax7.legend(
         loc="upper right", bbox_to_anchor=(1.0, 1.24), ncol=2,
         frameon=True, facecolor="#FFFFFF", edgecolor="#CBD5E1",
         fontsize=9.5
@@ -895,15 +1100,15 @@ def generate_dashboard_chart(twse_days_list, turnover_map, inst_num_map, fx_raw_
 
     for i, (t_v, o_v, tot_v) in enumerate(zip(tse_vals, otc_vals, totals)):
         if t_v > 0:
-            ax6.text(t_v / 2, i, f"上市 {t_v:,.1f}", va="center", ha="center", color="#FFFFFF", fontsize=9.0, fontweight="bold")
+            ax7.text(t_v / 2, i, f"上市 {t_v:,.1f}", va="center", ha="center", color="#FFFFFF", fontsize=9.0, fontweight="bold")
         if o_v > 0:
             if o_v > max_total * 0.11:
-                ax6.text(t_v + o_v / 2, i, f"上櫃 {o_v:,.1f}", va="center", ha="center", color="#FFFFFF", fontsize=9.0, fontweight="bold")
-                ax6.text(tot_v + max_total * 0.012, i, f"總計 {tot_v:,.1f}", va="center", ha="left", color=TEXT_DARK, fontsize=9.5, fontweight="bold")
+                ax7.text(t_v + o_v / 2, i, f"上櫃 {o_v:,.1f}", va="center", ha="center", color="#FFFFFF", fontsize=9.0, fontweight="bold")
+                ax7.text(tot_v + max_total * 0.012, i, f"總計 {tot_v:,.1f}", va="center", ha="left", color=TEXT_DARK, fontsize=9.5, fontweight="bold")
             else:
-                ax6.text(tot_v + max_total * 0.012, i, f"上櫃 {o_v:,.1f} (總計 {tot_v:,.1f})", va="center", ha="left", color=TEXT_DARK, fontsize=9.5, fontweight="bold")
+                ax7.text(tot_v + max_total * 0.012, i, f"上櫃 {o_v:,.1f} (總計 {tot_v:,.1f})", va="center", ha="left", color=TEXT_DARK, fontsize=9.5, fontweight="bold")
         elif tot_v > 0:
-            ax6.text(tot_v + max_total * 0.012, i, f"總計 {tot_v:,.1f}", va="center", ha="left", color=TEXT_DARK, fontsize=9.5, fontweight="bold")
+            ax7.text(tot_v + max_total * 0.012, i, f"總計 {tot_v:,.1f}", va="center", ha="left", color=TEXT_DARK, fontsize=9.5, fontweight="bold")
 
     fig.text(0.5, 0.022, "───────   掌握市場動態 · 從容應對變化   ───────", fontsize=12, fontweight="bold", color=HEADER_TEAL, va="center", ha="center")
 
@@ -1063,10 +1268,29 @@ def get_otc_market_rankings():
 
     return buy_top10, sell_top10
 
+def _format_index_text_line(label, info):
+    """格式化 LINE 文字訊息中的指數行"""
+    if not info or info.get("close") is None:
+        return f"📊 {label}：結算中\n"
+    c_val = info["close"]
+    chg = info["chg"]
+    pct = info["pct"]
+    if chg > 0.001:
+        icon = "📈"
+        arrow = "▲"
+    elif chg < -0.001:
+        icon = "📉"
+        arrow = "▼"
+    else:
+        icon = "➖"
+        arrow = "―"
+    return f"{icon} {label}：{c_val:,.2f} ({arrow} {chg:+,.2f} / {pct:+.2f}%)\n"
+
 def prepare_data_and_chart():
     """Step 1：抓取全市場數據、繪製冰藍戰情圖表，並將文字內容暫存至本地快取檔"""
     today_str = get_tw_now().strftime("%Y/%m/%d")
-    twse_map, twse_days_list, bias_map, bias_num_map = get_twse_market_data_and_bias()
+    twse_map, twse_days_list, bias_map, bias_num_map, taiex_info = get_twse_market_data_and_bias()
+    otc_info = get_otc_index_today()
     fx_map, fx_raw_map = get_taifex_fx_rate_5days()
     inst_map, inst_num_map, futures_map, futures_num_map = get_histock_three_and_futures_5days()
     margin_days, tse_margin, otc_margin = get_margin_balance_5days()
@@ -1078,7 +1302,8 @@ def prepare_data_and_chart():
         generate_dashboard_chart(
             twse_days_list, twse_map, inst_num_map, fx_raw_map,
             futures_num_map, bias_num_map,
-            margin_days, tse_margin, otc_margin
+            margin_days, tse_margin, otc_margin,
+            taiex_info, otc_info
         )
         if GITHUB_REPOSITORY:
             ts = int(datetime.datetime.now().timestamp())
@@ -1087,7 +1312,10 @@ def prepare_data_and_chart():
         print(f"圖表產出異常（不影響文字推播）: {e}")
 
     msg = f"📊【台股盤後籌碼總覽】\n"
-    msg += f"📅 日期：{today_str}\n\n"
+    msg += f"📅 日期：{today_str}\n"
+    msg += _format_index_text_line("加權指數", taiex_info)
+    msg += _format_index_text_line("櫃買指數", otc_info)
+    msg += "\n"
 
     msg += "🏛️【近5日大盤量與三大法人動向】\n"
     msg += "─" * 22 + "\n"
