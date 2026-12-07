@@ -415,9 +415,43 @@ def _fetch_otc_margin_billion_table(headers):
             print(f"上櫃億元總表 ({u}) 抓取異常: {e}")
     return otc_table_map
 
+def _extract_tpex_total_billion_from_json(j_data):
+    """從櫃買中心回傳的 JSON 結構中提取全市場上櫃融資餘額總計（單位：億元）"""
+    if not isinstance(j_data, dict):
+        return None
+    for tbl in j_data.get("tables", []):
+        rows_to_check = tbl.get("summary", []) + tbl.get("tfoot", []) + tbl.get("data", [])[-3:]
+        for row in rows_to_check:
+            if not isinstance(row, list):
+                continue
+            big_nums = []
+            for c in row:
+                c_clean = str(c).replace(",", "").strip()
+                if c_clean.isdigit() and int(c_clean) > 3000000:
+                    big_nums.append(int(c_clean))
+            if big_nums:
+                # 仟元轉億元（除以 100,000）
+                otc_b = round(max(big_nums) / 100000.0, 1)
+                if 300 <= otc_b <= 2800:
+                    return otc_b
+    for row in j_data.get("aaData", [])[-3:]:
+        if isinstance(row, list):
+            big_nums = []
+            for c in row:
+                c_clean = str(c).replace(",", "").strip()
+                if c_clean.isdigit() and int(c_clean) > 3000000:
+                    big_nums.append(int(c_clean))
+            if big_nums:
+                otc_b = round(max(big_nums) / 100000.0, 1)
+                if 300 <= otc_b <= 2800:
+                    return otc_b
+    return None
+
 def _fetch_tpex_daily_margin_web(target_date, headers):
     """
-    第二順位：以 POST 請求向櫃買中心官方新版網頁報表端點查詢指定日期的全市場上櫃融資餘額總計（億元）
+    第二順位（方案 B 強化版）：
+    向櫃買中心官方歷史報表端點帶入具體日期參數（GET 與 POST 雙通道直連），
+    專門解決跨週末後第一天（週一）抓取上週五歷史上櫃融資餘額的時間差問題。
     """
     m_d = f"{target_date.month:02d}/{target_date.day:02d}"
     d_west = target_date.strftime("%Y/%m/%d")
@@ -426,40 +460,41 @@ def _fetch_tpex_daily_margin_web(target_date, headers):
 
     req_h = dict(headers)
     req_h["Referer"] = "https://www.tpex.org.tw/zh-tw/mainboard/trading/margin-trading/transactions.html"
+    req_h["X-Requested-With"] = "XMLHttpRequest"
 
+    # 通道 2A：新版櫃買官網帶日期參數 GET 直連（支援歷史日期查詢）
+    try:
+        url_get = f"https://www.tpex.org.tw/www/zh-tw/margin/balance?date={d_west}&id=&response=json"
+        res_get = requests.get(url_get, headers=req_h, timeout=12)
+        if res_get.status_code == 200 and res_get.text.strip().startswith("{"):
+            otc_b = _extract_tpex_total_billion_from_json(res_get.json())
+            if otc_b:
+                print(f"第二順位（櫃買官網 GET 歷史直連）補齊上櫃融資 [{m_d}]: {otc_b} 億")
+                return otc_b
+    except Exception as e:
+        print(f"櫃買中心 GET 歷史查詢 [{m_d}] 異常: {e}")
+
+    # 通道 2B：新版櫃買官網 POST 帶日期查詢
     try:
         url_post = "https://www.tpex.org.tw/www/zh-tw/margin/balance"
-        res = requests.post(url_post, data={"date": d_west, "id": "", "response": "json"}, headers=req_h, timeout=12)
-        if res.status_code == 200 and res.text.strip().startswith("{"):
-            j = res.json()
-            for tbl in j.get("tables", []):
-                rows_to_check = tbl.get("summary", []) + tbl.get("tfoot", []) + tbl.get("data", [])[-3:]
-                for row in rows_to_check:
-                    big_nums = []
-                    for c in row:
-                        c_clean = str(c).replace(",", "").strip()
-                        if c_clean.isdigit() and int(c_clean) > 10000000:
-                            big_nums.append(int(c_clean))
-                    if big_nums:
-                        otc_b = round(max(big_nums) / 100000.0, 1)
-                        if otc_b >= 300:
-                            print(f"第二順位櫃買官網 POST 報表補齊上櫃融資 [{m_d}]: {otc_b} 億")
-                            return otc_b
+        res_post = requests.post(url_post, data={"date": d_west, "id": "", "response": "json"}, headers=req_h, timeout=12)
+        if res_post.status_code == 200 and res_post.text.strip().startswith("{"):
+            otc_b = _extract_tpex_total_billion_from_json(res_post.json())
+            if otc_b:
+                print(f"第二順位（櫃買官網 POST 歷史直連）補齊上櫃融資 [{m_d}]: {otc_b} 億")
+                return otc_b
     except Exception as e:
-        print(f"櫃買中心 POST 查詢 [{m_d}] 異常: {e}")
+        print(f"櫃買中心 POST 歷史查詢 [{m_d}] 異常: {e}")
 
+    # 通道 2C：櫃買中心信用交易統計總表（民國日期參數）
     try:
         url_old = f"https://www.tpex.org.tw/web/stock/margin_trading/margin_balance/margin_bal_result.php?l=zh-tw&o=json&d={d_roc}"
         res2 = requests.get(url_old, headers=req_h, timeout=12)
         if res2.status_code == 200 and res2.text.strip().startswith("{"):
-            j2 = res2.json()
-            for row in j2.get("aaData", [])[-3:]:
-                big_nums = [int(str(c).replace(",", "").strip()) for c in row if str(c).replace(",", "").strip().isdigit() and int(str(c).replace(",", "").strip()) > 10000000]
-                if big_nums:
-                    otc_b = round(max(big_nums) / 100000.0, 1)
-                    if otc_b >= 300:
-                        print(f"第二順位櫃買舊版端點補齊上櫃融資 [{m_d}]: {otc_b} 億")
-                        return otc_b
+            otc_b = _extract_tpex_total_billion_from_json(res2.json())
+            if otc_b:
+                print(f"第二順位（櫃買舊版端點）補齊上櫃融資 [{m_d}]: {otc_b} 億")
+                return otc_b
     except Exception:
         pass
 
@@ -495,7 +530,6 @@ def _get_tpex_close_price_map(headers):
 def _extract_tpex_otc_margin_from_openapi(headers):
     """
     第三順位備援：解析櫃買中心官方 OpenAPI (tpex_mainboard_margin_balance) 的最新上櫃融資餘額總計（億元）。
-    已支援民國年斜線日期格式（例如 '115/11/30'）。
     """
     result_map = {}
     url_openapi = "https://www.tpex.org.tw/openapi/v1/tpex_mainboard_margin_balance"
@@ -559,7 +593,7 @@ def get_margin_balance_5days():
     抓取近 5 日上市及上櫃融資餘額（前一日基準，單位：億元）：
     上櫃融資優先順序：
     1. 第一順位：直接抓取現成的「上櫃融資餘額（億元）」總表（自動覆蓋校正舊數值）
-    2. 第二順位：櫃買中心官網報表 POST 查詢逐日補齊
+    2. 第二順位：櫃買中心官方歷史報表 GET/POST 帶日期直連查詢（解決週一抓上週五的時間差）
     3. 第三順位：櫃買中心 OpenAPI 估算＋防重複舊值鎖（若與前一日差異 < 0.2 億則不寫入）
     4. 第四順位：合併本地歷史快取 charts/otc_margin_history.json 並滾動存檔（保留近 15 筆）
     """
@@ -618,7 +652,7 @@ def get_margin_balance_5days():
     if direct_otc:
         otc_margin.update(direct_otc)
 
-    # 第二順位：針對仍缺少或需校正的日期，向櫃買中心官網 POST 查詢補齊
+    # 第二順位：針對仍缺少或需校正的日期，向櫃買中心官方歷史報表 GET/POST 直連補齊
     for idx, d_str in enumerate(filtered_days):
         prev_day_val = otc_margin.get(filtered_days[idx + 1]) if idx + 1 < len(filtered_days) else None
         curr_val = otc_margin.get(d_str)
@@ -1096,7 +1130,7 @@ def prepare_data_and_chart():
     msg += "📉【上櫃三大法人賣超Top】\n"
     msg += ("\n".join(otc_sell) if otc_sell else "資料未取得或結算中") + "\n\n"
 
-    msg += "🏛️【八大官股即時動向】\n"
+    msg += "🏛️【八大官股即時動向查詢】\n"
     msg += "https://pse.is/9vymbz\n\n"
 
     msg += "⚖️【上市及上櫃融資維持率】\n"
