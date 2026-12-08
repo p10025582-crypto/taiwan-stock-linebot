@@ -1,5 +1,7 @@
 import os
 import re
+import csv
+import io
 import sys
 import json
 import time
@@ -99,7 +101,7 @@ def send_line_broadcast(text, image_url=None):
         return False
 
 def get_twse_market_data_and_bias():
-    """抓取大盤成交量、近 5 日 5MA 乖離率，以及當日加權指數收盤/漲跌/漲跌%"""
+    """抓取大盤成交量與近 5 日 5MA 乖離率，以及當日加權指數收盤/漲跌/漲跌%"""
     today = get_tw_now().date()
     date_str = today.strftime("%Y%m%d")
     headers = {"User-Agent": "Mozilla/5.0"}
@@ -107,7 +109,7 @@ def get_twse_market_data_and_bias():
     twse_days_list = []
     bias_map = {}
     bias_num_map = {}
-    taiex_info = None  # {"close": float, "chg": float, "pct": float}
+    taiex_info = None
 
     today_pure_billion = None
     try:
@@ -215,7 +217,6 @@ def get_otc_index_today():
     headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
     }
-    # 通道 1：櫃買中心官方盤後櫃買指數 OpenAPI
     try:
         url_tpex = "https://www.tpex.org.tw/openapi/v1/tpex_index"
         res = requests.get(url_tpex, headers=headers, timeout=12)
@@ -259,7 +260,6 @@ def get_otc_index_today():
     except Exception as e:
         print(f"櫃買指數 OpenAPI 抓取異常: {e}")
 
-    # 通道 2：Yahoo Finance (^TWOII)
     try:
         url_yf = "https://query1.finance.yahoo.com/v8/finance/chart/%5ETWOII?range=5d&interval=1d"
         res_yf = requests.get(url_yf, headers=headers, timeout=12)
@@ -532,12 +532,46 @@ def _fetch_otc_margin_billion_table(headers):
             print(f"上櫃億元總表 ({u}) 抓取異常: {e}")
     return otc_table_map
 
+def _extract_tpex_total_billion_from_csv_bytes(raw_bytes):
+    """從櫃買中心官方 CSV 報表內容（支援 UTF-8 / Big5 / CP950）解析全市場上櫃融資餘額合計（億元）"""
+    text = ""
+    for enc in ("utf-8-sig", "cp950", "big5", "utf-8"):
+        try:
+            text = raw_bytes.decode(enc)
+            if "融資" in text or "合計" in text or "總計" in text:
+                break
+        except Exception:
+            continue
+    if not text:
+        return None
+
+    reader = csv.reader(io.StringIO(text))
+    rows = list(reader)
+    # 優先從尾端往上搜尋包含「合計」或「總計」的彙總列
+    for row in reversed(rows[-15:]):
+        row_joined = "".join(row)
+        if "合計" in row_joined or "總計" in row_joined:
+            big_nums = []
+            for c in row:
+                c_clean = str(c).replace(",", "").replace('"', "").strip()
+                if c_clean.isdigit() and int(c_clean) > 3000000:
+                    big_nums.append(int(c_clean))
+            if big_nums:
+                # 櫃買中心融資金額單位為「仟元」，除以 100,000 轉為「億元」
+                # 通常今日餘額與前日餘額在合計列中為最大的兩個數字（約 1.1 億～1.6 億仟元）
+                sorted_nums = sorted(big_nums, reverse=True)
+                for candidate in sorted_nums[:3]:
+                    otc_b = round(candidate / 100000.0, 1)
+                    if 500 <= otc_b <= 2500:
+                        return otc_b
+    return None
+
 def _extract_tpex_total_billion_from_json(j_data):
     """從櫃買中心回傳的 JSON 結構中提取全市場上櫃融資餘額總計（單位：億元）"""
     if not isinstance(j_data, dict):
         return None
     for tbl in j_data.get("tables", []):
-        rows_to_check = tbl.get("summary", []) + tbl.get("tfoot", []) + tbl.get("data", [])[-3:]
+        rows_to_check = tbl.get("summary", []) + tbl.get("tfoot", []) + tbl.get("data", [])[-5:]
         for row in rows_to_check:
             if not isinstance(row, list):
                 continue
@@ -547,10 +581,11 @@ def _extract_tpex_total_billion_from_json(j_data):
                 if c_clean.isdigit() and int(c_clean) > 3000000:
                     big_nums.append(int(c_clean))
             if big_nums:
-                otc_b = round(max(big_nums) / 100000.0, 1)
-                if 300 <= otc_b <= 2800:
-                    return otc_b
-    for row in j_data.get("aaData", [])[-3:]:
+                for candidate in sorted(big_nums, reverse=True)[:3]:
+                    otc_b = round(candidate / 100000.0, 1)
+                    if 500 <= otc_b <= 2500:
+                        return otc_b
+    for row in j_data.get("aaData", [])[-5:]:
         if isinstance(row, list):
             big_nums = []
             for c in row:
@@ -558,16 +593,17 @@ def _extract_tpex_total_billion_from_json(j_data):
                 if c_clean.isdigit() and int(c_clean) > 3000000:
                     big_nums.append(int(c_clean))
             if big_nums:
-                otc_b = round(max(big_nums) / 100000.0, 1)
-                if 300 <= otc_b <= 2800:
-                    return otc_b
+                for candidate in sorted(big_nums, reverse=True)[:3]:
+                    otc_b = round(candidate / 100000.0, 1)
+                    if 500 <= otc_b <= 2500:
+                        return otc_b
     return None
 
 def _fetch_tpex_daily_margin_web(target_date, headers):
     """
     第二順位（方案 B 強化版）：
-    向櫃買中心官方歷史報表端點帶入具體日期參數（GET 與 POST 雙通道直連），
-    專門解決跨週末後第一天（週一）抓取上週五歷史上櫃融資餘額的時間差問題。
+    優先向櫃買中心官方 CSV 歷史報表端點（新版 response=csv 與舊版 o=csv）帶入具體日期直連解析合計列，
+    並保留 JSON GET/POST 備援，徹底解決跨週末後週一查詢上週五上櫃融資餘額的時間差問題。
     """
     m_d = f"{target_date.month:02d}/{target_date.day:02d}"
     d_west = target_date.strftime("%Y/%m/%d")
@@ -576,18 +612,43 @@ def _fetch_tpex_daily_margin_web(target_date, headers):
 
     req_h = dict(headers)
     req_h["Referer"] = "https://www.tpex.org.tw/zh-tw/mainboard/trading/margin-trading/transactions.html"
-    req_h["X-Requested-With"] = "XMLHttpRequest"
 
+    # 通道 2A：櫃買中心新版官方 CSV 歷史報表直連（格式最穩定、無前端改版風險）
+    try:
+        url_csv_new = f"https://www.tpex.org.tw/www/zh-tw/margin/balance?date={d_west}&id=&response=csv"
+        res_csv1 = requests.get(url_csv_new, headers=req_h, timeout=14)
+        if res_csv1.status_code == 200 and len(res_csv1.content) > 200:
+            otc_b = _extract_tpex_total_billion_from_csv_bytes(res_csv1.content)
+            if otc_b:
+                print(f"第二順位（櫃買官網新版 CSV 歷史直連）補齊上櫃融資 [{m_d}]: {otc_b} 億")
+                return otc_b
+    except Exception as e:
+        print(f"櫃買中心新版 CSV 查詢 [{m_d}] 異常: {e}")
+
+    # 通道 2B：櫃買中心信用交易統計總表 CSV 下載端點（民國日期）
+    try:
+        url_csv_old = f"https://www.tpex.org.tw/web/stock/margin_trading/margin_balance/margin_bal_result.php?l=zh-tw&o=csv&d={d_roc}"
+        res_csv2 = requests.get(url_csv_old, headers=req_h, timeout=14)
+        if res_csv2.status_code == 200 and len(res_csv2.content) > 200:
+            otc_b = _extract_tpex_total_billion_from_csv_bytes(res_csv2.content)
+            if otc_b:
+                print(f"第二順位（櫃買官網舊版 CSV 歷史直連）補齊上櫃融資 [{m_d}]: {otc_b} 億")
+                return otc_b
+    except Exception as e:
+        print(f"櫃買中心舊版 CSV 查詢 [{m_d}] 異常: {e}")
+
+    # 通道 2C：新版櫃買官網 JSON GET / POST 查詢
+    req_h["X-Requested-With"] = "XMLHttpRequest"
     try:
         url_get = f"https://www.tpex.org.tw/www/zh-tw/margin/balance?date={d_west}&id=&response=json"
         res_get = requests.get(url_get, headers=req_h, timeout=12)
         if res_get.status_code == 200 and res_get.text.strip().startswith("{"):
             otc_b = _extract_tpex_total_billion_from_json(res_get.json())
             if otc_b:
-                print(f"第二順位（櫃買官網 GET 歷史直連）補齊上櫃融資 [{m_d}]: {otc_b} 億")
+                print(f"第二順位（櫃買官網 JSON GET）補齊上櫃融資 [{m_d}]: {otc_b} 億")
                 return otc_b
     except Exception as e:
-        print(f"櫃買中心 GET 歷史查詢 [{m_d}] 異常: {e}")
+        print(f"櫃買中心 JSON GET [{m_d}] 異常: {e}")
 
     try:
         url_post = "https://www.tpex.org.tw/www/zh-tw/margin/balance"
@@ -595,21 +656,10 @@ def _fetch_tpex_daily_margin_web(target_date, headers):
         if res_post.status_code == 200 and res_post.text.strip().startswith("{"):
             otc_b = _extract_tpex_total_billion_from_json(res_post.json())
             if otc_b:
-                print(f"第二順位（櫃買官網 POST 歷史直連）補齊上櫃融資 [{m_d}]: {otc_b} 億")
+                print(f"第二順位（櫃買官網 JSON POST）補齊上櫃融資 [{m_d}]: {otc_b} 億")
                 return otc_b
     except Exception as e:
-        print(f"櫃買中心 POST 歷史查詢 [{m_d}] 異常: {e}")
-
-    try:
-        url_old = f"https://www.tpex.org.tw/web/stock/margin_trading/margin_balance/margin_bal_result.php?l=zh-tw&o=json&d={d_roc}"
-        res2 = requests.get(url_old, headers=req_h, timeout=12)
-        if res2.status_code == 200 and res2.text.strip().startswith("{"):
-            otc_b = _extract_tpex_total_billion_from_json(res2.json())
-            if otc_b:
-                print(f"第二順位（櫃買舊版端點）補齊上櫃融資 [{m_d}]: {otc_b} 億")
-                return otc_b
-    except Exception:
-        pass
+        print(f"櫃買中心 JSON POST [{m_d}] 異常: {e}")
 
     return None
 
@@ -706,7 +756,7 @@ def get_margin_balance_5days():
     抓取近 5 日上市及上櫃融資餘額（前一日基準，單位：億元）：
     上櫃融資優先順序：
     1. 第一順位：直接抓取現成的「上櫃融資餘額（億元）」總表（自動覆蓋校正舊數值）
-    2. 第二順位：櫃買中心官方歷史報表 GET/POST 帶日期直連查詢（解決週一抓上週五的時間差）
+    2. 第二順位：櫃買中心官方 CSV / JSON 歷史報表帶日期直連查詢（解決週一抓上週五的時間差）
     3. 第三順位：櫃買中心 OpenAPI 估算＋防重複舊值鎖（若與前一日差異 < 0.2 億則不寫入）
     4. 第四順位：合併本地歷史快取 charts/otc_margin_history.json 並滾動存檔（保留近 15 筆）
     """
@@ -765,7 +815,7 @@ def get_margin_balance_5days():
     if direct_otc:
         otc_margin.update(direct_otc)
 
-    # 第二順位：針對仍缺少或需校正的日期，向櫃買中心官方歷史報表 GET/POST 直連補齊
+    # 第二順位：針對仍缺少或需校正的日期，向櫃買中心官方 CSV / JSON 歷史報表直連補齊
     for idx, d_str in enumerate(filtered_days):
         prev_day_val = otc_margin.get(filtered_days[idx + 1]) if idx + 1 < len(filtered_days) else None
         curr_val = otc_margin.get(d_str)
@@ -848,7 +898,6 @@ def draw_index_summary_card(fig, cx, cy, cw, ch, taiex_info, otc_info):
     body_bottom = cy
     mid_y = (body_top + body_bottom) / 2.0
 
-    # 中間水平分隔線
     fig.lines.append(plt.Line2D(
         [cx + 0.022, cx + cw - 0.022], [mid_y, mid_y],
         color="#E2E8F0", linewidth=1.2, transform=fig.transFigure, zorder=4
@@ -860,7 +909,6 @@ def draw_index_summary_card(fig, cx, cy, cw, ch, taiex_info, otc_info):
     ]
 
     for label, info, row_center_y in items:
-        # 左側上方小標題（例如：加權指數）
         fig.text(
             cx + 0.024, row_center_y + 0.017, label,
             fontsize=10.5, fontweight="bold", color="#475569",
@@ -873,12 +921,12 @@ def draw_index_summary_card(fig, cx, cy, cw, ch, taiex_info, otc_info):
             pct_val = info["pct"]
 
             if chg_val > 0.001:
-                main_color = "#E11D48"   # 台股紅（上漲）
+                main_color = "#E11D48"
                 pill_bg = "#FFF1F2"
                 pill_edge = "#FECDD3"
                 arrow = "▲"
             elif chg_val < -0.001:
-                main_color = "#059669"   # 台股綠（下跌）
+                main_color = "#059669"
                 pill_bg = "#ECFDF5"
                 pill_edge = "#A7F3D0"
                 arrow = "▼"
@@ -888,14 +936,12 @@ def draw_index_summary_card(fig, cx, cy, cw, ch, taiex_info, otc_info):
                 pill_edge = "#CBD5E1"
                 arrow = "―"
 
-            # 左側下方特大收盤點數
             fig.text(
                 cx + 0.024, row_center_y - 0.014, f"{close_val:,.2f}",
                 fontsize=20, fontweight="bold", color=main_color,
                 va="center", ha="left", zorder=5
             )
 
-            # 右側漲跌點數與漲跌%膠囊
             pill_w = 0.215
             pill_h = 0.044
             pill_x = cx + cw - pill_w - 0.020
@@ -932,7 +978,7 @@ def generate_dashboard_chart(twse_days_list, turnover_map, inst_num_map, fx_raw_
     繪製清亮冰藍資訊圖卡風格（緊湊比例 10 x 12.6，7 大核心指標）：
     - 第 1 層雙欄：1. 當日大盤及櫃買收盤指數（提案 A） ｜ 2. 近5日大盤成交量
     - 第 2 層雙欄：3. 近5日三大法人買賣超 ｜ 4. 近5日新台幣/美元匯率
-    - 第 3 層雙欄：5. 近5日台指期外資未平倉淨空單 ｜ 6. 近5日大盤5MA乖離率 (半寬)
+    - 第 3 層雙欄：5. 近5日台指期外資未平倉淨空單 ｜ 6. 近5日大盤5MA乖離率 (半寬＋加寬左右留白)
     - 第 4 層全寬：7. 近5日上市及上櫃融資餘額 [前一日基準 · 堆疊總覽]
     """
     os.makedirs("charts", exist_ok=True)
@@ -1065,7 +1111,7 @@ def generate_dashboard_chart(twse_days_list, turnover_map, inst_num_map, fx_raw_
         label_f = f"空 {abs(raw_f):,}口" if raw_f <= 0 else f"多 {raw_f:,}口"
         ax5.text(abs(raw_f) + max_v5 * 0.02, bar.get_y() + bar.get_height()/2, label_f, va="center", ha="left", color=TEXT_DARK, fontsize=9.5, fontweight="bold")
 
-    # --- 6. 第三層右：近5日大盤5MA乖離率（縮小為半寬） ---
+    # --- 6. 第三層右：近5日大盤5MA乖離率（半寬＋加寬左右留白防貼邊） ---
     ax6 = create_inner_ax(right_x, y_row3, col_w, row_h)
     vals6 = [bias_num_map.get(d, 0) for d in days_rev]
     colors6 = [RED_BAR if v >= 0 else GREEN_BAR for v in vals6]
@@ -1073,11 +1119,11 @@ def generate_dashboard_chart(twse_days_list, turnover_map, inst_num_map, fx_raw_
     ax6.axvline(0, color="#64748B", linewidth=1)
     max_abs6 = max([abs(v) for v in vals6]) if vals6 else 5
     max_abs6 = max(max_abs6, 1.5)
-    ax6.set_xlim(-max_abs6 * 1.58, max_abs6 * 1.58)
+    ax6.set_xlim(-max_abs6 * 1.75, max_abs6 * 1.75)
     for bar, v in zip(bars6, vals6):
-        offset = max_abs6 * 0.06 if v >= 0 else -max_abs6 * 0.06
+        offset = max_abs6 * 0.045 if v >= 0 else -max_abs6 * 0.045
         ha_align = "left" if v >= 0 else "right"
-        ax6.text(v + offset, bar.get_y() + bar.get_height()/2, f"{v:+.2f}%", va="center", ha=ha_align, color=TEXT_DARK, fontsize=10, fontweight="bold")
+        ax6.text(v + offset, bar.get_y() + bar.get_height()/2, f"{v:+.2f}%", va="center", ha=ha_align, color=TEXT_DARK, fontsize=9.8, fontweight="bold")
 
     # --- 7. 第四層全寬：近5日上市及上櫃融資餘額（平面堆疊橫條圖） ---
     ax7 = create_inner_ax(left_x, y_row4, 0.92, row4_h, left_pad=0.065, right_pad=0.03)
