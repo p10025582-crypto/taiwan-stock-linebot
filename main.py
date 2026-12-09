@@ -1424,7 +1424,7 @@ def send_cached_broadcast():
     with open(CACHE_FILE, "r", encoding="utf-8") as f:
         payload = json.load(f)
 
-    time.sleep(3)
+    time.sleep(15)
     if send_line_broadcast(payload["text"], payload.get("image_url")):
         today_str = get_tw_now().strftime("%Y/%m/%d")
         with open(SENT_LOG_FILE, "w", encoding="utf-8") as f:
