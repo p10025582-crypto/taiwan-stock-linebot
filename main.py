@@ -213,53 +213,10 @@ def get_twse_market_data_and_bias():
     return turnover_map, twse_days_list, bias_map, bias_num_map, taiex_info
 
 def get_otc_index_today():
-    """抓取當日櫃買指數收盤、漲跌點數與漲跌%（櫃買中心官方 OpenAPI 優先，Yahoo Finance 備援）"""
+    """抓取當日櫃買指數收盤、漲跌點數與漲跌%（Yahoo Finance 優先，櫃買中心 OpenAPI 備援）"""
     headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
     }
-    try:
-        url_tpex = "https://www.tpex.org.tw/openapi/v1/tpex_index"
-        res = requests.get(url_tpex, headers=headers, timeout=12)
-        if res.status_code == 200:
-            items = res.json()
-            if isinstance(items, list) and len(items) > 0:
-                latest = items[-1]
-                close_v = None
-                chg_v = None
-                for k, v in latest.items():
-                    kl = k.lower()
-                    vs = str(v).replace(",", "").replace("+", "").strip()
-                    if ("close" in kl and "prev" not in kl) or ("收盤" in k):
-                        try:
-                            close_v = float(vs)
-                        except ValueError:
-                            pass
-                    elif ("change" in kl and "pct" not in kl and "rate" not in kl) or ("漲跌" in k and "%" not in k and "幅" not in k):
-                        try:
-                            chg_v = float(vs)
-                        except ValueError:
-                            pass
-                if close_v is not None and close_v > 0:
-                    if chg_v is None and len(items) >= 2:
-                        prev_item = items[-2]
-                        for k, v in prev_item.items():
-                            if ("close" in k.lower() and "prev" not in k.lower()) or ("收盤" in k):
-                                try:
-                                    prev_c = float(str(v).replace(",", "").strip())
-                                    chg_v = close_v - prev_c
-                                except ValueError:
-                                    pass
-                    chg_v = chg_v if chg_v is not None else 0.0
-                    prev_close = close_v - chg_v
-                    pct_v = (chg_v / prev_close) * 100.0 if prev_close > 0 else 0.0
-                    return {
-                        "close": round(close_v, 2),
-                        "chg": round(chg_v, 2),
-                        "pct": round(pct_v, 2)
-                    }
-    except Exception as e:
-        print(f"櫃買指數 OpenAPI 抓取異常: {e}")
-
     try:
         url_yf = "https://query1.finance.yahoo.com/v8/finance/chart/%5ETWOII?range=5d&interval=1d"
         res_yf = requests.get(url_yf, headers=headers, timeout=12)
@@ -291,7 +248,41 @@ def get_otc_index_today():
                     "pct": round(pct_c, 2)
                 }
     except Exception as e:
-        print(f"櫃買指數 Yahoo 備援異常: {e}")
+        print(f"櫃買指數 Yahoo 抓取異常: {e}")
+
+    try:
+        url_tpex = "https://www.tpex.org.tw/openapi/v1/tpex_index"
+        res = requests.get(url_tpex, headers=headers, timeout=10)
+        if res.status_code == 200:
+            items = res.json()
+            if isinstance(items, list) and len(items) > 0:
+                latest = items[-1]
+                close_v = None
+                chg_v = None
+                for k, v in latest.items():
+                    kl = k.lower()
+                    vs = str(v).replace(",", "").replace("+", "").strip()
+                    if ("close" in kl and "prev" not in kl) or ("收盤" in k):
+                        try:
+                            close_v = float(vs)
+                        except ValueError:
+                            pass
+                    elif ("change" in kl and "pct" not in kl and "rate" not in kl) or ("漲跌" in k and "%" not in k and "幅" not in k):
+                        try:
+                            chg_v = float(vs)
+                        except ValueError:
+                            pass
+                if close_v is not None and close_v > 0:
+                    chg_v = chg_v if chg_v is not None else 0.0
+                    prev_close = close_v - chg_v
+                    pct_v = (chg_v / prev_close) * 100.0 if prev_close > 0 else 0.0
+                    return {
+                        "close": round(close_v, 2),
+                        "chg": round(chg_v, 2),
+                        "pct": round(pct_v, 2)
+                    }
+    except Exception as e:
+        print(f"櫃買指數 OpenAPI 備援異常: {e}")
 
     return None
 
@@ -491,8 +482,7 @@ def _parse_md_from_any_date_str(d_str):
 
 def _fetch_otc_margin_billion_table(headers):
     """
-    第一順位：直接抓取已結算好全市場「上櫃融資餘額（億元）」的現成總表，
-    一次取得近 5 個交易日的精準官方結算金額（平日最穩定）。
+    第一順位（平日主力）：直接抓取 HiStock 已結算好全市場「上櫃融資餘額（億元）」總表。
     """
     otc_table_map = {}
     candidate_urls = [
@@ -532,204 +522,143 @@ def _fetch_otc_margin_billion_table(headers):
             print(f"上櫃億元總表 ({u}) 抓取異常: {e}")
     return otc_table_map
 
-def _fetch_otc_margin_from_yahoo(headers):
+def _fetch_otc_margin_from_cnyes(headers):
     """
     週一／連假後首日專屬補漏通道 A：
-    向 Yahoo 奇摩股市「上櫃融資餘額歷史走勢」抓取近 5～10 個交易日餘額（億元）。
+    向鉅亨網（cnyes）公開 JSON API 查詢上櫃（OTC）融資融券歷史序列（對海外機房完全開放）。
     """
-    yahoo_map = {}
+    cnyes_map = {}
+    candidate_endpoints = [
+        "https://marketinfo.api.cnyes.com/mi/api/v1/margin/OTC/history",
+        "https://marketinfo.api.cnyes.com/mi/api/v1/margin/TWSE/OTC/history"
+    ]
+    req_h = dict(headers)
+    req_h["Referer"] = "https://www.cnyes.com/"
+    req_h["Origin"] = "https://www.cnyes.com"
+
+    for url in candidate_endpoints:
+        try:
+            res = requests.get(url, headers=req_h, timeout=14)
+            print(f"鉅亨網 OTC 融資 API ({url}) HTTP 狀態: {res.status_code}")
+            if res.status_code == 200:
+                j = res.json()
+                records = j.get("data", [])
+                if isinstance(records, dict):
+                    records = records.get("items", []) or records.get("list", []) or records.get("history", [])
+                if isinstance(records, list):
+                    tz_tw = datetime.timezone(datetime.timedelta(hours=8))
+                    for item in records[:12]:
+                        if not isinstance(item, dict):
+                            continue
+                        m_d = None
+                        for dk in ("date", "tradeDate", "time", "t", "d"):
+                            if dk in item and item[dk]:
+                                dv = item[dk]
+                                if isinstance(dv, (int, float)) and dv > 1000000000:
+                                    dt_obj = datetime.datetime.fromtimestamp(dv, tz_tw).date()
+                                    m_d = f"{dt_obj.month:02d}/{dt_obj.day:02d}"
+                                else:
+                                    m_d = _parse_md_from_any_date_str(str(dv))
+                                if m_d:
+                                    break
+                        if not m_d:
+                            continue
+                        for vk in ("marginBalance", "marginPurchaseBalance", "financeBalance", "marginAmt", "buyBalance", "balance"):
+                            if vk in item and item[vk] is not None:
+                                try:
+                                    raw_v = float(str(item[vk]).replace(",", ""))
+                                    otc_b = round(raw_v / 100000.0, 1) if raw_v > 5000000 else round(raw_v, 1)
+                                    if 800.0 <= otc_b <= 2500.0:
+                                        cnyes_map[m_d] = otc_b
+                                        break
+                                except (ValueError, TypeError):
+                                    continue
+                if cnyes_map:
+                    print(f"補漏通道 A（鉅亨網 API）取得上櫃融資餘額: {cnyes_map}")
+                    return cnyes_map
+        except Exception as e:
+            print(f"鉅亨網 OTC 融資 API 異常: {e}")
+    return cnyes_map
+
+def _fetch_otc_margin_from_wantgoo(headers):
+    """
+    週一／連假後首日專屬補漏通道 B：
+    向玩股網（WantGoo）櫃買融資餘額歷史走勢頁面及 JSON 端點抓取近 10 日上櫃融資餘額（億元）。
+    """
+    wg_map = {}
+    req_h = dict(headers)
+    req_h["Referer"] = "https://www.wantgoo.com/index/otc/margin"
+
     candidate_urls = [
-        "https://tw.stock.yahoo.com/tw-market/margin?market=otc",
-        "https://tw.stock.yahoo.com/tw-market/margin"
+        "https://www.wantgoo.com/index/otc/margin-data",
+        "https://www.wantgoo.com/index/otc/margin"
     ]
     for u in candidate_urls:
         try:
-            res = requests.get(u, headers=headers, timeout=14)
+            res = requests.get(u, headers=req_h, timeout=14)
+            print(f"玩股網 OTC 融資 ({u}) HTTP 狀態: {res.status_code}")
             if res.status_code != 200:
                 continue
-            html_txt = res.text
-            soup = BeautifulSoup(html_txt, "html.parser")
-
-            # 方法 1：解析網頁表格 / 列表列（日期 + 融資餘額億元）
-            for row in soup.find_all(["tr", "li"]):
-                row_txt = row.get_text(" ", strip=True)
-                m_date = re.search(r'(?:20\d{2}[/-])?(\d{1,2})[/-](\d{1,2})', row_txt)
-                if not m_date:
-                    continue
-                m_d = f"{int(m_date.group(1)):02d}/{int(m_date.group(2)):02d}"
-                nums = re.findall(r'\b(\d{1,3}(?:,\d{3})*(?:\.\d+)?)\b', row_txt)
-                for n_str in nums:
-                    try:
-                        val = float(n_str.replace(",", ""))
-                        # 上櫃融資餘額合理區間約 800 ~ 2500 億元（上市約 3500+ 億）
-                        if 800.0 <= val <= 2500.0:
-                            yahoo_map[m_d] = round(val, 1)
-                            break
-                    except ValueError:
+            txt = res.text.strip()
+            if txt.startswith("[") or txt.startswith("{"):
+                j = res.json()
+                rows = j if isinstance(j, list) else (j.get("data", []) or j.get("items", []))
+                tz_tw = datetime.timezone(datetime.timedelta(hours=8))
+                for item in rows[:12]:
+                    if not isinstance(item, dict):
                         continue
-
-            # 方法 2：從 Yahoo 頁面內嵌 JSON 結構搜尋日期與融資餘額（仟元或億元）
-            if len(yahoo_map) < 2:
-                json_pairs = re.findall(
-                    r'"date"\s*:\s*"(20\d{2}-\d{2}-\d{2})"[^\}]{0,300}?"marginBalance"\s*:\s*([0-9.]+)',
-                    html_txt
-                )
-                for d_iso, raw_v in json_pairs:
-                    m_d = _parse_md_from_any_date_str(d_iso)
-                    try:
-                        v_f = float(raw_v)
-                        if v_f > 50000000:  # 仟元轉億元
-                            v_f = v_f / 100000.0
-                        if m_d and 800.0 <= v_f <= 2500.0:
-                            yahoo_map[m_d] = round(v_f, 1)
-                    except ValueError:
+                    m_d = None
+                    for dk in ("date", "time", "tradeDate", "d"):
+                        if dk in item and item[dk]:
+                            dv = item[dk]
+                            if isinstance(dv, (int, float)) and dv > 1000000000:
+                                ts_sec = dv / 1000.0 if dv > 100000000000 else dv
+                                dt_obj = datetime.datetime.fromtimestamp(ts_sec, tz_tw).date()
+                                m_d = f"{dt_obj.month:02d}/{dt_obj.day:02d}"
+                            else:
+                                m_d = _parse_md_from_any_date_str(str(dv))
+                            if m_d:
+                                break
+                    if not m_d:
                         continue
-
-            if yahoo_map:
-                print(f"補漏通道 A（Yahoo 奇摩股市）取得上櫃融資餘額: {yahoo_map}")
-                return yahoo_map
+                    for vk in ("marginBalance", "balance", "margin", "value", "amount"):
+                        if vk in item and item[vk] is not None:
+                            try:
+                                raw_v = float(str(item[vk]).replace(",", ""))
+                                otc_b = round(raw_v / 100000.0, 1) if raw_v > 5000000 else round(raw_v, 1)
+                                if 800.0 <= otc_b <= 2500.0:
+                                    wg_map[m_d] = otc_b
+                                    break
+                            except (ValueError, TypeError):
+                                continue
+            else:
+                soup = BeautifulSoup(txt, "html.parser")
+                for tr in soup.find_all("tr"):
+                    tds = [td.get_text(strip=True) for td in tr.find_all(["td", "th"])]
+                    if len(tds) >= 2:
+                        m_d = _parse_md_from_any_date_str(tds[0])
+                        if m_d:
+                            for cell in tds[1:4]:
+                                clean_v = cell.replace(",", "").replace("億", "").strip()
+                                try:
+                                    v_f = float(clean_v)
+                                    if 800.0 <= v_f <= 2500.0:
+                                        wg_map[m_d] = round(v_f, 1)
+                                        break
+                                except ValueError:
+                                    continue
+            if wg_map:
+                print(f"補漏通道 B（玩股網）取得上櫃融資餘額: {wg_map}")
+                return wg_map
         except Exception as e:
-            print(f"Yahoo 奇摩股市上櫃融資 ({u}) 抓取異常: {e}")
-    return yahoo_map
-
-def _fetch_otc_margin_from_finmind(headers):
-    """
-    週一／連假後首日專屬補漏通道 B：
-    向 FinMind 台灣股市開放資料庫查詢全市場上櫃信用交易總表（TaiwanStockTotalMarginPurchaseShortSale），
-    對海外雲端主機 100% 友善，可精準取得近 10 日上櫃融資餘額（億元）。
-    """
-    fm_map = {}
-    today = get_tw_now().date()
-    start_str = (today - datetime.timedelta(days=14)).strftime("%Y-%m-%d")
-    end_str = today.strftime("%Y-%m-%d")
-    url = "https://api.finmindtrade.com/api/v4/data"
-    params = {
-        "dataset": "TaiwanStockTotalMarginPurchaseShortSale",
-        "data_id": "TPEx",
-        "start_date": start_str,
-        "end_date": end_str
-    }
-    try:
-        res = requests.get(url, params=params, headers=headers, timeout=15)
-        if res.status_code == 200:
-            j = res.json()
-            if j.get("msg") == "success" and isinstance(j.get("data"), list):
-                for row in j["data"]:
-                    name_str = str(row.get("name", ""))
-                    if "融資金額" in name_str or "MarginPurchaseMoney" in name_str:
-                        d_str = str(row.get("date", ""))
-                        m_d = _parse_md_from_any_date_str(d_str)
-                        try:
-                            today_bal = float(row.get("TodayBalance", 0))
-                            # FinMind 總表金額單位為「仟元」，除以 100,000 換算為「億元」
-                            if today_bal > 50000000:
-                                otc_b = round(today_bal / 100000.0, 1)
-                                if m_d and 800.0 <= otc_b <= 2500.0:
-                                    fm_map[m_d] = otc_b
-                        except (ValueError, TypeError):
-                            continue
-                if fm_map:
-                    print(f"補漏通道 B（FinMind 上櫃信用總表）取得上櫃融資餘額: {fm_map}")
-    except Exception as e:
-        print(f"FinMind 上櫃信用總表抓取異常: {e}")
-    return fm_map
-
-def _get_tpex_close_price_map(headers):
-    """抓取櫃買中心每日收盤行情 OpenAPI，建立 {股票代號: 收盤價} 對照表"""
-    close_map = {}
-    url_close = "https://www.tpex.org.tw/openapi/v1/tpex_mainboard_daily_close_quotes"
-    try:
-        res = requests.get(url_close, headers=headers, timeout=15)
-        if res.status_code == 200:
-            items = res.json()
-            if isinstance(items, list):
-                for it in items:
-                    code = ""
-                    close_p = None
-                    for k, v in it.items():
-                        kl = k.lower()
-                        if "code" in kl or "代號" in k:
-                            code = str(v).strip()
-                        elif ("close" in kl and "prev" not in kl) or ("收盤" in k):
-                            try:
-                                close_p = float(str(v).replace(",", "").strip())
-                            except ValueError:
-                                pass
-                    if code and close_p is not None and close_p > 0:
-                        close_map[code] = close_p
-    except Exception as e:
-        print(f"TPEx 收盤行情 OpenAPI 抓取異常: {e}")
-    return close_map
-
-def _extract_tpex_otc_margin_from_openapi(headers):
-    """
-    第三順位備援：解析櫃買中心官方 OpenAPI (tpex_mainboard_margin_balance) 的最新上櫃融資餘額總計（億元）。
-    """
-    result_map = {}
-    url_openapi = "https://www.tpex.org.tw/openapi/v1/tpex_mainboard_margin_balance"
-    try:
-        close_map = _get_tpex_close_price_map(headers)
-        res_api = requests.get(url_openapi, headers=headers, timeout=15)
-        if res_api.status_code == 200:
-            items = res_api.json()
-            if isinstance(items, list) and len(items) > 0:
-                sum_by_date = {}
-                for it in items:
-                    d_str = ""
-                    code = ""
-                    bal_val = None
-                    close_val = None
-
-                    for k, v in it.items():
-                        kl = k.lower()
-                        v_str = str(v).strip()
-                        if "date" in kl or "日期" in k:
-                            d_str = v_str
-                        elif "code" in kl or "代號" in k:
-                            code = v_str
-                        elif (
-                            ("balance" in kl and "prev" not in kl and "pre" not in kl and "short" not in kl and "融券" not in k)
-                            or ("資餘額" in k and "前" not in k)
-                            or ("融資餘額" in k and "前" not in k)
-                        ):
-                            try:
-                                bal_val = float(v_str.replace(",", ""))
-                            except ValueError:
-                                pass
-                        elif ("close" in kl and "prev" not in kl) or ("收盤" in k):
-                            try:
-                                close_val = float(v_str.replace(",", ""))
-                            except ValueError:
-                                pass
-
-                    m_d = _parse_md_from_any_date_str(d_str)
-                    if not m_d or bal_val is None or bal_val <= 0:
-                        continue
-
-                    if (close_val is None or close_val <= 0) and code in close_map:
-                        close_val = close_map[code]
-
-                    if close_val is not None and close_val > 0 and bal_val < 500000:
-                        sum_by_date[m_d] = sum_by_date.get(m_d, 0.0) + (bal_val * 1000.0 * close_val) / 100000000.0
-                    else:
-                        sum_by_date[m_d] = sum_by_date.get(m_d, 0.0) + (bal_val / 100000.0)
-
-                for m_d, tot_b in sum_by_date.items():
-                    if tot_b >= 300:
-                        result_map[m_d] = round(tot_b, 1)
-                        print(f"第三順位 TPEx OpenAPI 計算上櫃融資餘額 [{m_d}]: {result_map[m_d]} 億")
-    except Exception as e:
-        print(f"TPEx OpenAPI 解析異常: {e}")
-    return result_map
+            print(f"玩股網 OTC 融資 ({u}) 抓取異常: {e}")
+    return wg_map
 
 def get_margin_balance_5days():
     """
     抓取近 5 日上市及上櫃融資餘額（前一日基準，單位：億元）：
-    上櫃融資優先順序：
-    1. 第一順位：直接抓取現成的「上櫃融資餘額（億元）」總表（平日最穩定）
-    2. 第二順位（週一／連假後首日缺漏時自動啟動）：Yahoo 奇摩股市歷史走勢 ➔ FinMind 上櫃信用總表
-    3. 第三順位：櫃買中心 OpenAPI 估算＋防重複舊值鎖（若與前一日差異 < 0.2 億則不寫入）
-    4. 第四順位：合併本地歷史快取 charts/otc_margin_history.json 並滾動存檔（保留近 15 筆）
+    - 平日（週二～週五）：第一順位 HiStock 億元總表直接命中，完全不啟動補漏通道。
+    - 週一／連假後首日（第一順位尚缺上週五數據時）：自動啟動 鉅亨網 API ➔ 玩股網 補漏，並永久寫入本地快取。
     """
     headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
@@ -781,43 +710,30 @@ def get_margin_balance_5days():
     today_md = f"{today.month:02d}/{today.day:02d}"
     filtered_days = [d for d in days_order if d != today_md][:5]
 
-    # 第一順位：現成億元總表（直接覆蓋更新，平日 100% 命中）
+    # 第一順位：現成億元總表（平日 100% 命中，直接覆蓋更新）
     direct_otc = _fetch_otc_margin_billion_table(headers)
     if direct_otc:
         otc_margin.update(direct_otc)
 
-    # 第二順位：僅當近 5 日中有任何一天尚未更新（例如週一抓上週五）時，啟動 Yahoo 股市 ➔ FinMind 補漏
+    # 第二順位：僅當近 5 日中有任何一天在第一順位與快取中仍缺漏（例如週一抓上週五）時啟動補漏
     missing_after_first = [d for d in filtered_days if d not in otc_margin]
     if missing_after_first:
-        print(f"偵測到第一順位尚缺日期 {missing_after_first}，啟動 Yahoo 奇摩股市與 FinMind 補漏...")
-        yahoo_otc = _fetch_otc_margin_from_yahoo(headers)
+        print(f"偵測到第一順位尚缺日期 {missing_after_first}，啟動民間財經雙通道補漏...")
+        cnyes_otc = _fetch_otc_margin_from_cnyes(headers)
         for m_d in missing_after_first:
-            if m_d in yahoo_otc:
-                otc_margin[m_d] = yahoo_otc[m_d]
-                print(f"Yahoo 奇摩股市成功補齊 [{m_d}]: {yahoo_otc[m_d]} 億")
+            if m_d in cnyes_otc:
+                otc_margin[m_d] = cnyes_otc[m_d]
+                print(f"補漏通道 A（鉅亨網）成功補齊 [{m_d}]: {cnyes_otc[m_d]} 億")
 
         still_missing = [d for d in filtered_days if d not in otc_margin]
         if still_missing:
-            fm_otc = _fetch_otc_margin_from_finmind(headers)
+            wg_otc = _fetch_otc_margin_from_wantgoo(headers)
             for m_d in still_missing:
-                if m_d in fm_otc:
-                    otc_margin[m_d] = fm_otc[m_d]
-                    print(f"FinMind 成功補齊 [{m_d}]: {fm_otc[m_d]} 億")
+                if m_d in wg_otc:
+                    otc_margin[m_d] = wg_otc[m_d]
+                    print(f"補漏通道 B（玩股網）成功補齊 [{m_d}]: {wg_otc[m_d]} 億")
 
-    # 第三順位：若前兩道仍未取得最新一日或缺漏日，用 OpenAPI 估算並加上防重複舊值鎖
-    missing_days = [d for d in filtered_days if d not in otc_margin]
-    if missing_days:
-        openapi_res = _extract_tpex_otc_margin_from_openapi(headers)
-        for m_d, val in openapi_res.items():
-            if m_d in missing_days:
-                idx_m = filtered_days.index(m_d)
-                prev_val = otc_margin.get(filtered_days[idx_m + 1]) if idx_m + 1 < len(filtered_days) else None
-                if prev_val is None or abs(val - prev_val) >= 0.2:
-                    otc_margin[m_d] = val
-                else:
-                    print(f"防重複舊值鎖啟動：OpenAPI 數值 {val} 與前一日 {prev_val} 相同，略過寫入。")
-
-    # 第四順位：將最新累積的上櫃融資餘額存回本地 JSON（保留最近 15 筆）
+    # 第三順位：將最新累積的上櫃融資餘額存回本地 JSON（保留最近 15 筆）
     if otc_margin:
         try:
             trimmed = dict(list(otc_margin.items())[-15:])
@@ -863,7 +779,7 @@ def draw_card_box(fig, x, y, w, h, title, bg_color="#FFFFFF", header_color="#007
 
 def draw_index_summary_card(fig, cx, cy, cw, ch, taiex_info, otc_info):
     """
-    繪製「1. 當日大盤及櫃買收盤指數」卡片（提案 A：上下雙區塊大字體戰情看板，左指數、右漲跌膠囊）
+    繪製「1. 當日大盤及櫃買收盤指數」卡片（上下雙區塊大字體戰情看板，左指數、右漲跌膠囊）
     """
     header_h = 0.038
     body_top = cy + ch - header_h
@@ -947,11 +863,7 @@ def draw_index_summary_card(fig, cx, cy, cw, ch, taiex_info, otc_info):
 
 def generate_dashboard_chart(twse_days_list, turnover_map, inst_num_map, fx_raw_map, futures_num_map, bias_num_map, margin_days, tse_margin, otc_margin, taiex_info, otc_info):
     """
-    繪製清亮冰藍資訊圖卡風格（緊湊比例 10 x 12.6，7 大核心指標）：
-    - 第 1 層雙欄：1. 當日大盤及櫃買收盤指數（提案 A） ｜ 2. 近5日大盤成交量
-    - 第 2 層雙欄：3. 近5日三大法人買賣超 ｜ 4. 近5日新台幣/美元匯率
-    - 第 3 層雙欄：5. 近5日台指期外資未平倉淨空單 ｜ 6. 近5日大盤5MA乖離率 (半寬＋加寬左右留白)
-    - 第 4 層全寬：7. 近5日上市及上櫃融資餘額 [前一日基準 · 堆疊總覽]
+    繪製清亮冰藍資訊圖卡風格（緊湊比例 10 x 12.6，7 大核心指標）
     """
     os.makedirs("charts", exist_ok=True)
     output_path = "charts/daily_chart.png"
@@ -1014,7 +926,7 @@ def generate_dashboard_chart(twse_days_list, turnover_map, inst_num_map, fx_raw_
     for cx, cy, cw, ch, ctitle in cards_meta:
         draw_card_box(fig, cx, cy, cw, ch, ctitle, header_color=HEADER_TEAL)
 
-    # --- 1. 左上：當日大盤及櫃買收盤指數（提案 A） ---
+    # --- 1. 左上：當日大盤及櫃買收盤指數 ---
     draw_index_summary_card(fig, left_x, y_row1, col_w, row_h, taiex_info, otc_info)
 
     days_rev = list(reversed(twse_days_list))
