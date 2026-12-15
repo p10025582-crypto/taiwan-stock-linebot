@@ -1,7 +1,5 @@
 import os
 import re
-import csv
-import io
 import sys
 import json
 import time
@@ -511,7 +509,7 @@ def _fetch_otc_margin_billion_table(headers):
                             clean_v = tds[1].replace(",", "").replace("億", "").strip()
                             try:
                                 v_f = float(clean_v)
-                                if 300 <= v_f <= 2800:
+                                if 300 <= v_f <= 2500:
                                     otc_table_map[m_d] = round(v_f, 1)
                             except ValueError:
                                 pass
@@ -522,146 +520,53 @@ def _fetch_otc_margin_billion_table(headers):
             print(f"上櫃億元總表 ({u}) 抓取異常: {e}")
     return otc_table_map
 
-def _fetch_otc_margin_from_cnyes(headers):
+def _fetch_tpex_margin_post(target_date, headers):
     """
-    週一／連假後首日專屬補漏通道 A：
-    向鉅亨網（cnyes）公開 JSON API 查詢上櫃（OTC）融資融券歷史序列（對海外機房完全開放）。
+    第二順位（週一／連假後首日專屬補漏 — 借鏡台股儀表板官方 POST 機制）：
+    帶入指定交易日（如上週五 YYYY/MM/DD）向櫃買中心官方端點發送 POST 請求，
+    直接從回傳 JSON 的 summary / tfoot / data 合計列提取上櫃融資餘額（仟元換算為億元）。
     """
-    cnyes_map = {}
-    candidate_endpoints = [
-        "https://marketinfo.api.cnyes.com/mi/api/v1/margin/OTC/history",
-        "https://marketinfo.api.cnyes.com/mi/api/v1/margin/TWSE/OTC/history"
-    ]
+    d_west = target_date.strftime("%Y/%m/%d")
+    m_d = target_date.strftime("%m/%d")
     req_h = dict(headers)
-    req_h["Referer"] = "https://www.cnyes.com/"
-    req_h["Origin"] = "https://www.cnyes.com"
-
-    for url in candidate_endpoints:
-        try:
-            res = requests.get(url, headers=req_h, timeout=14)
-            print(f"鉅亨網 OTC 融資 API ({url}) HTTP 狀態: {res.status_code}")
-            if res.status_code == 200:
-                j = res.json()
-                records = j.get("data", [])
-                if isinstance(records, dict):
-                    records = records.get("items", []) or records.get("list", []) or records.get("history", [])
-                if isinstance(records, list):
-                    tz_tw = datetime.timezone(datetime.timedelta(hours=8))
-                    for item in records[:12]:
-                        if not isinstance(item, dict):
-                            continue
-                        m_d = None
-                        for dk in ("date", "tradeDate", "time", "t", "d"):
-                            if dk in item and item[dk]:
-                                dv = item[dk]
-                                if isinstance(dv, (int, float)) and dv > 1000000000:
-                                    dt_obj = datetime.datetime.fromtimestamp(dv, tz_tw).date()
-                                    m_d = f"{dt_obj.month:02d}/{dt_obj.day:02d}"
-                                else:
-                                    m_d = _parse_md_from_any_date_str(str(dv))
-                                if m_d:
-                                    break
-                        if not m_d:
-                            continue
-                        for vk in ("marginBalance", "marginPurchaseBalance", "financeBalance", "marginAmt", "buyBalance", "balance"):
-                            if vk in item and item[vk] is not None:
-                                try:
-                                    raw_v = float(str(item[vk]).replace(",", ""))
-                                    otc_b = round(raw_v / 100000.0, 1) if raw_v > 5000000 else round(raw_v, 1)
-                                    if 800.0 <= otc_b <= 2500.0:
-                                        cnyes_map[m_d] = otc_b
-                                        break
-                                except (ValueError, TypeError):
-                                    continue
-                if cnyes_map:
-                    print(f"補漏通道 A（鉅亨網 API）取得上櫃融資餘額: {cnyes_map}")
-                    return cnyes_map
-        except Exception as e:
-            print(f"鉅亨網 OTC 融資 API 異常: {e}")
-    return cnyes_map
-
-def _fetch_otc_margin_from_wantgoo(headers):
-    """
-    週一／連假後首日專屬補漏通道 B：
-    向玩股網（WantGoo）櫃買融資餘額歷史走勢頁面及 JSON 端點抓取近 10 日上櫃融資餘額（億元）。
-    """
-    wg_map = {}
-    req_h = dict(headers)
-    req_h["Referer"] = "https://www.wantgoo.com/index/otc/margin"
-
-    candidate_urls = [
-        "https://www.wantgoo.com/index/otc/margin-data",
-        "https://www.wantgoo.com/index/otc/margin"
-    ]
-    for u in candidate_urls:
-        try:
-            res = requests.get(u, headers=req_h, timeout=14)
-            print(f"玩股網 OTC 融資 ({u}) HTTP 狀態: {res.status_code}")
-            if res.status_code != 200:
-                continue
-            txt = res.text.strip()
-            if txt.startswith("[") or txt.startswith("{"):
-                j = res.json()
-                rows = j if isinstance(j, list) else (j.get("data", []) or j.get("items", []))
-                tz_tw = datetime.timezone(datetime.timedelta(hours=8))
-                for item in rows[:12]:
-                    if not isinstance(item, dict):
+    req_h["Referer"] = "https://www.tpex.org.tw/zh-tw/mainboard/trading/margin-trading/transactions.html"
+    try:
+        res = requests.post(
+            "https://www.tpex.org.tw/www/zh-tw/margin/balance",
+            data={"date": d_west, "id": "", "response": "json"},
+            headers=req_h,
+            timeout=12
+        )
+        if res.status_code == 200 and res.text.strip().startswith("{"):
+            j = res.json()
+            for tbl in j.get("tables", []):
+                for row in tbl.get("summary", []) + tbl.get("tfoot", []) + tbl.get("data", [])[-3:]:
+                    if not isinstance(row, list):
                         continue
-                    m_d = None
-                    for dk in ("date", "time", "tradeDate", "d"):
-                        if dk in item and item[dk]:
-                            dv = item[dk]
-                            if isinstance(dv, (int, float)) and dv > 1000000000:
-                                ts_sec = dv / 1000.0 if dv > 100000000000 else dv
-                                dt_obj = datetime.datetime.fromtimestamp(ts_sec, tz_tw).date()
-                                m_d = f"{dt_obj.month:02d}/{dt_obj.day:02d}"
-                            else:
-                                m_d = _parse_md_from_any_date_str(str(dv))
-                            if m_d:
-                                break
-                    if not m_d:
-                        continue
-                    for vk in ("marginBalance", "balance", "margin", "value", "amount"):
-                        if vk in item and item[vk] is not None:
-                            try:
-                                raw_v = float(str(item[vk]).replace(",", ""))
-                                otc_b = round(raw_v / 100000.0, 1) if raw_v > 5000000 else round(raw_v, 1)
-                                if 800.0 <= otc_b <= 2500.0:
-                                    wg_map[m_d] = otc_b
-                                    break
-                            except (ValueError, TypeError):
-                                continue
-            else:
-                soup = BeautifulSoup(txt, "html.parser")
-                for tr in soup.find_all("tr"):
-                    tds = [td.get_text(strip=True) for td in tr.find_all(["td", "th"])]
-                    if len(tds) >= 2:
-                        m_d = _parse_md_from_any_date_str(tds[0])
-                        if m_d:
-                            for cell in tds[1:4]:
-                                clean_v = cell.replace(",", "").replace("億", "").strip()
-                                try:
-                                    v_f = float(clean_v)
-                                    if 800.0 <= v_f <= 2500.0:
-                                        wg_map[m_d] = round(v_f, 1)
-                                        break
-                                except ValueError:
-                                    continue
-            if wg_map:
-                print(f"補漏通道 B（玩股網）取得上櫃融資餘額: {wg_map}")
-                return wg_map
-        except Exception as e:
-            print(f"玩股網 OTC 融資 ({u}) 抓取異常: {e}")
-    return wg_map
+                    big_nums = [
+                        int(str(c).replace(",", "").strip())
+                        for c in row
+                        if str(c).replace(",", "").strip().isdigit() and int(str(c).replace(",", "").strip()) > 10000000
+                    ]
+                    if len(big_nums) >= 2:
+                        prev_b = round(big_nums[0] / 100000.0, 1)
+                        curr_b = round(big_nums[1] / 100000.0, 1)
+                        if 300 <= curr_b <= 2500 and abs(curr_b - prev_b) < 100:
+                            print(f"第二順位（櫃買官方 POST 歷史查詢）成功補齊 [{m_d}]: {curr_b} 億")
+                            return curr_b
+    except Exception as e:
+        print(f"櫃買官方 POST [{d_west}] 查詢異常: {e}")
+    return None
 
 def get_margin_balance_5days():
     """
     抓取近 5 日上市及上櫃融資餘額（前一日基準，單位：億元）：
     - 平日（週二～週五）：第一順位 HiStock 億元總表直接命中，完全不啟動補漏通道。
-    - 週一／連假後首日（第一順位尚缺上週五數據時）：自動啟動 鉅亨網 API ➔ 玩股網 補漏，並永久寫入本地快取。
+    - 週一／連假後首日（第一順位尚缺上週五數據時）：自動對缺漏日期啟動櫃買官方 POST 歷史查詢並永久寫入快取。
     """
     headers = {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+        "Accept": "application/json, text/html, application/xml, */*"
     }
     tse_margin = {}
     otc_margin = {}
@@ -715,23 +620,20 @@ def get_margin_balance_5days():
     if direct_otc:
         otc_margin.update(direct_otc)
 
-    # 第二順位：僅當近 5 日中有任何一天在第一順位與快取中仍缺漏（例如週一抓上週五）時啟動補漏
+    # 第二順位：僅當近 5 日中有任何一天尚缺（例如週一抓上週五或連假後首日）時，啟動櫃買官方 POST 補齊
     missing_after_first = [d for d in filtered_days if d not in otc_margin]
     if missing_after_first:
-        print(f"偵測到第一順位尚缺日期 {missing_after_first}，啟動民間財經雙通道補漏...")
-        cnyes_otc = _fetch_otc_margin_from_cnyes(headers)
+        print(f"偵測到第一順位尚缺日期 {missing_after_first}，啟動櫃買中心官方 POST 歷史查詢補漏...")
         for m_d in missing_after_first:
-            if m_d in cnyes_otc:
-                otc_margin[m_d] = cnyes_otc[m_d]
-                print(f"補漏通道 A（鉅亨網）成功補齊 [{m_d}]: {cnyes_otc[m_d]} 億")
-
-        still_missing = [d for d in filtered_days if d not in otc_margin]
-        if still_missing:
-            wg_otc = _fetch_otc_margin_from_wantgoo(headers)
-            for m_d in still_missing:
-                if m_d in wg_otc:
-                    otc_margin[m_d] = wg_otc[m_d]
-                    print(f"補漏通道 B（玩股網）成功補齊 [{m_d}]: {wg_otc[m_d]} 億")
+            try:
+                m_int, d_int = map(int, m_d.split("/"))
+                y_int = today.year if m_int <= today.month else today.year - 1
+                target_dt = datetime.date(y_int, m_int, d_int)
+                post_val = _fetch_tpex_margin_post(target_dt, headers)
+                if post_val is not None and post_val > 0:
+                    otc_margin[m_d] = post_val
+            except Exception as e:
+                print(f"日期 {m_d} 轉換或 POST 補漏異常: {e}")
 
     # 第三順位：將最新累積的上櫃融資餘額存回本地 JSON（保留最近 15 筆）
     if otc_margin:
