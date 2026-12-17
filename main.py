@@ -18,6 +18,7 @@ GITHUB_EVENT_NAME = os.environ.get("GITHUB_EVENT_NAME", "")
 CACHE_FILE = "charts/payload_cache.json"
 OTC_HISTORY_FILE = "charts/otc_margin_history.json"
 SENT_LOG_FILE = "charts/last_sent_date.txt"
+WAR_ROOM_DATA_URL = "https://raw.githubusercontent.com/p10025582-crypto/tw-stock-war-room/main/data.json"
 
 def get_tw_now():
     """取得台灣時間 (UTC+8)"""
@@ -520,11 +521,34 @@ def _fetch_otc_margin_billion_table(headers):
             print(f"上櫃億元總表 ({u}) 抓取異常: {e}")
     return otc_table_map
 
+def _fetch_otc_margin_from_war_room(headers):
+    """
+    第二順位（跨專案主力備援）：直接讀取 p10025582-crypto/tw-stock-war-room 的 data.json，
+    從 GitHub Raw CDN 快速取得最新已結算的上櫃融資餘額，避開海外機房連 www.tpex.org.tw 超時問題。
+    """
+    war_room_map = {}
+    try:
+        res = requests.get(WAR_ROOM_DATA_URL, headers=headers, timeout=10)
+        if res.status_code == 200:
+            j = res.json()
+            margin_obj = j.get("tw_chips", {}).get("margin", {})
+            d_str = str(margin_obj.get("date", "")).strip()
+            tpex_bal = margin_obj.get("tpex_balance", 0.0)
+            m_d = _parse_md_from_any_date_str(d_str)
+            try:
+                v_f = float(tpex_bal)
+                if m_d and 300.0 <= v_f <= 2500.0:
+                    war_room_map[m_d] = round(v_f, 1)
+                    print(f"第二順位（tw-stock-war-room data.json）取得上櫃融資餘額 [{m_d}]: {war_room_map[m_d]} 億")
+            except (ValueError, TypeError):
+                pass
+    except Exception as e:
+        print(f"tw-stock-war-room data.json 讀取異常: {e}")
+    return war_room_map
+
 def _fetch_tpex_margin_post(target_date, headers):
     """
-    第二順位（週一／連假後首日專屬補漏 — 借鏡台股儀表板官方 POST 機制）：
-    帶入指定交易日（如上週五 YYYY/MM/DD）向櫃買中心官方端點發送 POST 請求，
-    直接從回傳 JSON 的 summary / tfoot / data 合計列提取上櫃融資餘額（仟元換算為億元）。
+    第三順位（備用）：帶入指定交易日向櫃買中心官方端點發送 POST 請求。
     """
     d_west = target_date.strftime("%Y/%m/%d")
     m_d = target_date.strftime("%m/%d")
@@ -552,7 +576,7 @@ def _fetch_tpex_margin_post(target_date, headers):
                         prev_b = round(big_nums[0] / 100000.0, 1)
                         curr_b = round(big_nums[1] / 100000.0, 1)
                         if 300 <= curr_b <= 2500 and abs(curr_b - prev_b) < 100:
-                            print(f"第二順位（櫃買官方 POST 歷史查詢）成功補齊 [{m_d}]: {curr_b} 億")
+                            print(f"第三順位（櫃買官方 POST）成功補齊 [{m_d}]: {curr_b} 億")
                             return curr_b
     except Exception as e:
         print(f"櫃買官方 POST [{d_west}] 查詢異常: {e}")
@@ -561,8 +585,10 @@ def _fetch_tpex_margin_post(target_date, headers):
 def get_margin_balance_5days():
     """
     抓取近 5 日上市及上櫃融資餘額（前一日基準，單位：億元）：
-    - 平日（週二～週五）：第一順位 HiStock 億元總表直接命中，完全不啟動補漏通道。
-    - 週一／連假後首日（第一順位尚缺上週五數據時）：自動對缺漏日期啟動櫃買官方 POST 歷史查詢並永久寫入快取。
+    1. 第一順位：HiStock 億元總表（平日主力）
+    2. 第二順位：跨專案讀取 tw-stock-war-room/main/data.json（GitHub Raw CDN，無超時風險）
+    3. 第三順位：櫃買中心官方 POST 歷史查詢（最後備援）
+    4. 寫入本地歷史快取 charts/otc_margin_history.json（保留近 15 筆）
     """
     headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
@@ -615,16 +641,26 @@ def get_margin_balance_5days():
     today_md = f"{today.month:02d}/{today.day:02d}"
     filtered_days = [d for d in days_order if d != today_md][:5]
 
-    # 第一順位：現成億元總表（平日 100% 命中，直接覆蓋更新）
+    # 第一順位：HiStock 億元總表
     direct_otc = _fetch_otc_margin_billion_table(headers)
     if direct_otc:
         otc_margin.update(direct_otc)
 
-    # 第二順位：僅當近 5 日中有任何一天尚缺（例如週一抓上週五或連假後首日）時，啟動櫃買官方 POST 補齊
+    # 第二順位：僅當近 5 日中有任何一天尚缺時，先向 tw-stock-war-room/data.json 補齊
     missing_after_first = [d for d in filtered_days if d not in otc_margin]
     if missing_after_first:
-        print(f"偵測到第一順位尚缺日期 {missing_after_first}，啟動櫃買中心官方 POST 歷史查詢補漏...")
+        print(f"偵測到第一順位尚缺日期 {missing_after_first}，啟動第二順位 (tw-stock-war-room data.json) 補漏...")
+        war_room_otc = _fetch_otc_margin_from_war_room(headers)
         for m_d in missing_after_first:
+            if m_d in war_room_otc:
+                otc_margin[m_d] = war_room_otc[m_d]
+                print(f"第二順位成功補齊 [{m_d}]: {war_room_otc[m_d]} 億")
+
+    # 第三順位：若仍缺漏，再呼叫櫃買官方 POST 查詢
+    still_missing = [d for d in filtered_days if d not in otc_margin]
+    if still_missing:
+        print(f"偵測到仍缺日期 {still_missing}，啟動第三順位（櫃買官方 POST）補漏...")
+        for m_d in still_missing:
             try:
                 m_int, d_int = map(int, m_d.split("/"))
                 y_int = today.year if m_int <= today.month else today.year - 1
@@ -635,7 +671,7 @@ def get_margin_balance_5days():
             except Exception as e:
                 print(f"日期 {m_d} 轉換或 POST 補漏異常: {e}")
 
-    # 第三順位：將最新累積的上櫃融資餘額存回本地 JSON（保留最近 15 筆）
+    # 寫回本地 JSON 快取（保留最近 15 筆）
     if otc_margin:
         try:
             trimmed = dict(list(otc_margin.items())[-15:])
