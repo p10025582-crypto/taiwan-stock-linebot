@@ -212,33 +212,21 @@ def get_twse_market_data_and_bias():
     return turnover_map, twse_days_list, bias_map, bias_num_map, taiex_info
 
 def get_otc_index_today():
-    """抓取當日櫃買指數收盤、漲跌點數與漲跌%（Yahoo Finance 優先，櫃買中心 OpenAPI 備援）"""
+    """抓取當日櫃買指數收盤、漲跌點數與漲跌%（證交所 MIS 優先，櫃買中心 OpenAPI 備援）
+    註：Yahoo Finance ^TWOII 已下架（404 delisted），2026-12-23 改用 MIS。"""
     headers = {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+        "Referer": "https://mis.twse.com.tw/stock/fibest.jsp",
     }
     try:
-        url_yf = "https://query1.finance.yahoo.com/v8/finance/chart/%5ETWOII?range=5d&interval=1d"
-        res_yf = requests.get(url_yf, headers=headers, timeout=12)
-        if res_yf.status_code == 200:
-            j = res_yf.json()
-            res_obj = j.get("chart", {}).get("result", [{}])[0]
-            closes = [c for c in res_obj.get("indicators", {}).get("quote", [{}])[0].get("close", []) if c is not None]
-            if len(closes) >= 2:
-                curr_c = float(closes[-1])
-                prev_c = float(closes[-2])
-                diff_c = curr_c - prev_c
-                pct_c = (diff_c / prev_c) * 100.0 if prev_c > 0 else 0.0
-                return {
-                    "close": round(curr_c, 2),
-                    "chg": round(diff_c, 2),
-                    "pct": round(pct_c, 2)
-                }
-            meta = res_obj.get("meta", {})
-            c_price = meta.get("regularMarketPrice")
-            p_close = meta.get("chartPreviousClose") or meta.get("previousClose")
-            if c_price and p_close:
-                curr_c = float(c_price)
-                prev_c = float(p_close)
+        url_mis = "https://mis.twse.com.tw/stock/api/getStockInfo.jsp?ex_ch=otc_o00.tw&json=1&delay=0"
+        res_mis = requests.get(url_mis, headers=headers, timeout=12)
+        if res_mis.status_code == 200:
+            arr = res_mis.json().get("msgArray", [])
+            if arr:
+                item = arr[0]
+                curr_c = float(item["z"])
+                prev_c = float(item["y"])
                 diff_c = curr_c - prev_c
                 pct_c = (diff_c / prev_c) * 100.0 if prev_c > 0 else 0.0
                 return {
@@ -247,7 +235,7 @@ def get_otc_index_today():
                     "pct": round(pct_c, 2)
                 }
     except Exception as e:
-        print(f"櫃買指數 Yahoo 抓取異常: {e}")
+        print(f"櫃買指數 MIS 抓取異常: {e}")
 
     try:
         url_tpex = "https://www.tpex.org.tw/openapi/v1/tpex_index"
