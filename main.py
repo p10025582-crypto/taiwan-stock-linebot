@@ -843,7 +843,7 @@ def generate_dashboard_chart(twse_days_list, turnover_map, inst_num_map, fx_raw_
         (left_x,  y_row1, col_w, row_h,  "1. 當日大盤及櫃買收盤指數"),
         (right_x, y_row1, col_w, row_h,  "2. 近5日大盤成交量 (億)"),
         (left_x,  y_row2, col_w, row_h,  "3. 近5日三大法人買賣超 (億)"),
-        (right_x, y_row2, col_w, row_h,  "4. 近5日新台幣/美元匯率 (紅:貶 / 綠:升)"),
+        (right_x, y_row2, col_w, row_h,  "4. 近5日新台幣/美元匯率 (紅:升 / 綠:貶)"),
         (left_x,  y_row3, col_w, row_h,  "5. 近5日台指期外資未平倉淨空單 (口)"),
         (right_x, y_row3, col_w, row_h,  "6. 近5日大盤5MA乖離率 (%)"),
         (left_x,  y_row4, 0.92,  row4_h, "7. 近5日上市及上櫃融資餘額 [前一日基準 · 堆疊總覽] (億)")
@@ -902,7 +902,7 @@ def generate_dashboard_chart(twse_days_list, turnover_map, inst_num_map, fx_raw_
     valid_fx = [r for r in fx_rates if r > 0]
     min_fx = min(valid_fx) - 0.12 if valid_fx else 32.0
     max_fx = max(valid_fx) + 0.35 if valid_fx else 33.5
-    colors4 = [RED_BAR if df > 0.0001 else (GREEN_BAR if df < -0.0001 else "#64748B") for df in fx_diffs]
+    colors4 = [GREEN_BAR if df > 0.0001 else (RED_BAR if df < -0.0001 else "#64748B") for df in fx_diffs]
     bars4 = ax4.barh(days_rev, [max(0, r - min_fx) for r in fx_rates], left=min_fx, color=colors4, height=0.56)
     ax4.set_xlim(min_fx, max_fx)
     for bar, r, df in zip(bars4, fx_rates, fx_diffs):
@@ -924,7 +924,7 @@ def generate_dashboard_chart(twse_days_list, turnover_map, inst_num_map, fx_raw_
     # --- 6. 第三層右：近5日大盤5MA乖離率（半寬＋加寬左右留白防貼邊） ---
     ax6 = create_inner_ax(right_x, y_row3, col_w, row_h)
     vals6 = [bias_num_map.get(d, 0) for d in days_rev]
-    colors6 = [RED_BAR if v >= 0 else GREEN_BAR for v in vals6]
+    colors6 = [GREEN_BAR if v >= 0 else RED_BAR for v in vals6]
     bars6 = ax6.barh(days_rev, vals6, color=colors6, height=0.56)
     ax6.axvline(0, color="#64748B", linewidth=1)
     max_abs6 = max([abs(v) for v in vals6]) if vals6 else 5
