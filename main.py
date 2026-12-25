@@ -1234,6 +1234,12 @@ def send_cached_broadcast():
     with open(CACHE_FILE, "r", encoding="utf-8") as f:
         payload = json.load(f)
 
+    # 休市防呆：快取日期不是今天就不推播，避免把前一交易日圖卡重發
+    today_str = get_tw_now().strftime("%Y/%m/%d")
+    if f"日期：{today_str}" not in payload.get("text", ""):
+        print(f"推播快取日期非今日（{today_str}），疑為休市日，取消推播。")
+        return
+
     time.sleep(15)
     if send_line_broadcast(payload["text"], payload.get("image_url")):
         today_str = get_tw_now().strftime("%Y/%m/%d")
@@ -1254,6 +1260,9 @@ if __name__ == "__main__":
 
         elif mode == "--send":
             if is_schedule_blocked():
+                sys.exit(0)
+            if not is_trading_day():
+                print("今日為休市日（國定假日或颱風假），取消推播。")
                 sys.exit(0)
             send_cached_broadcast()
 
