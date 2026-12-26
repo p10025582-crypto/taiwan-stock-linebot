@@ -924,7 +924,7 @@ def generate_dashboard_chart(twse_days_list, turnover_map, inst_num_map, fx_raw_
     # --- 6. 第三層右：近5日大盤5MA乖離率（半寬＋加寬左右留白防貼邊） ---
     ax6 = create_inner_ax(right_x, y_row3, col_w, row_h)
     vals6 = [bias_num_map.get(d, 0) for d in days_rev]
-    colors6 = [GREEN_BAR if v >= 0 else RED_BAR for v in vals6]
+    colors6 = [RED_BAR if v >= 0 else GREEN_BAR for v in vals6]
     bars6 = ax6.barh(days_rev, vals6, color=colors6, height=0.56)
     ax6.axvline(0, color="#64748B", linewidth=1)
     max_abs6 = max([abs(v) for v in vals6]) if vals6 else 5
