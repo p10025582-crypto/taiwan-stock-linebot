@@ -373,9 +373,9 @@ def get_taifex_fx_rate_5days():
                 diff = round(curr_r - prev_r, 4)
 
                 if diff < -0.0001:
-                    chg_str = f"(升{abs(diff):.3f}) 🟢"
+                    chg_str = f"(升{abs(diff):.3f}) 🔴"
                 elif diff > 0.0001:
-                    chg_str = f"(貶{abs(diff):.3f}) 🔴"
+                    chg_str = f"(貶{abs(diff):.3f}) 🟢"
                 else:
                     chg_str = "(平盤) ⚪"
 
