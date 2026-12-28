@@ -61,10 +61,12 @@ def main():
             ax.add_patch(FancyBboxPatch((x0,by-0.9),x1-x0,1.8,boxstyle='round,pad=0,rounding_size=0.9',fc=col,ec='none'))
         X=lambda v:2+(v+5)/10*96
         ax.plot([50,50],[by-1.3,by+1.3],color='black',lw=1,alpha=.5)
-        for v in (-4,4): ax.plot(X(v),by,'o',ms=7,mfc='white',mec='#666')
+        for v in (-4,4):
+            ax.plot([X(v),X(v)],[by-1.6,by+1.6],color='white',lw=4,solid_capstyle='round')
+            ax.plot([X(v),X(v)],[by-1.6,by+1.6],color='#334155',lw=1.2)
         bx=max(2,min(98,X(bias)))
-        ax.plot([bx,bx],[by-1.6,by+1.6],color='white',lw=5,solid_capstyle='round')
-        ax.plot([bx,bx],[by-1.6,by+1.6],color='black',lw=1)
+        ax.plot(bx,by,'o',ms=13,mfc='#dc2626',mec='white',mew=2.2,zorder=5)
+        ax.plot(bx,by,'o',ms=13,mfc='none',mec='#7f1d1d',mew=0.8,zorder=6)
         for v,val in [(-4,a),(-3,b),(3,c),(4,d)]:
             ax.text(X(v),by-3.4,fmt(val),fontsize=9,ha='center',color='#64748b')
         y-=14.5
