@@ -33,6 +33,6 @@ jobs:
           echo "SHA=$(git rev-parse HEAD)" >> $GITHUB_ENV
       - name: Push to LINE
         env:
-          LINE_CHANNEL_ACCESS_TOKEN: ${{ secrets.LINE_CHANNEL_ACCESS_TOKEN }}
+          LINE_CHANNEL_ACCESS_TOKEN: ${{ secrets.LINE_BIAS_TOKEN }}
         run: |
           python -c "import bias_push,os; bias_push.push_image(f\"https://raw.githubusercontent.com/p10025582-crypto/taiwan-stock-linebot/{os.environ['SHA']}/charts/bias.png\")"
