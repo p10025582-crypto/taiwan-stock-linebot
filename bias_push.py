@@ -55,6 +55,7 @@ def is_trading_day():
         pass
     return True
 def trigger_main():
+    # 08:00 盤前版：與盤中相對位置同一格式，紅點為昨收位置
     if not is_trading_day():
         print('休市日，跳過產圖'); return
     now=datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=8)))
@@ -62,21 +63,37 @@ def trigger_main():
     rows=[]
     for name,code,stock in ITEMS:
         S,last=prev4(stock)
-        rows.append((name,last,S*0.26263,S*0.2594,S*0.2407,S*0.23762))
-    fig,ax=plt.subplots(figsize=(7.2,4.6),dpi=200)
+        bias=(last-S/4)/(S/4)*100  # 昨收相對今日0%價的位置
+        rows.append((name,last,bias,S*0.23762,S*0.2407,S*0.2594,S*0.26263))
+    fig,ax=plt.subplots(figsize=(7.2,6.4),dpi=200)
     ax.set_xlim(0,100); ax.set_ylim(0,100); ax.axis('off')
     ax.text(2,97,f'乖離觸發價｜{now:%m/%d}（{wd}）{now:%H:%M} 版本',fontsize=15,weight='bold',va='top')
-    cols=[('標的',2,'left'),('昨收',34,'right'),('+4%',52,'right'),('+3%',68,'right'),('-3%',84,'right'),('-4%',98,'right')]
-    y=86
-    for t,x,ha in cols: ax.text(x,y,t,fontsize=11,weight='bold',ha=ha,color='#475569')
-    ax.plot([2,98],[y-3,y-3],color='#cbd5e1',lw=1)
-    y-=11
-    for r in rows:
-        vals=[r[0]]+[fmt(v) for v in r[1:]]
-        for (t,x,ha),v in zip(cols,vals):
-            ax.text(x,y,v,fontsize=12,ha=ha,weight='bold' if ha=='left' else 'normal')
-        y-=12.5
-    ax.text(2,y+2,'盤中碰到 +3%/+4% 或 -3%/-4% 即達該乖離',fontsize=10,color='#64748b')
+    y=90
+    for name,p,bias,a,b,c,d in rows:
+        ax.text(2,y+0.6,name,fontsize=12,weight='bold',va='center')
+        if abs(bias)>=3:
+            bx=2+len(name)*3.4+2
+            ax.add_patch(FancyBboxPatch((bx,y-0.9),6,3,boxstyle='round,pad=0,rounding_size=1.5',fc='#ef4444',ec='none'))
+            cx=bx+3
+            ax.plot([cx-0.9,cx-0.7,cx-0.35,cx+0.35,cx+0.7,cx+0.9],[y+0.05,y+0.95,y+1.45,y+1.45,y+0.95,y+0.05],color='white',lw=1.6,solid_capstyle='round')
+            ax.plot([cx-1.05,cx+1.05],[y-0.1,y-0.1],color='white',lw=1.6,solid_capstyle='round')
+            ax.plot(cx,y-0.45,'o',ms=2.5,mfc='white',mec='white')
+        ax.text(98,y+0.6,f'昨收 {fmt(p)}　乖離 {bias:.2f}%',fontsize=11,ha='right',va='center',
+                bbox=dict(boxstyle='round,pad=0.3',fc='#f1f5f9',ec='#cbd5e1'))
+        by=y-4.2
+        for x0,x1,col in [(2,26,'#22c55e'),(26,74,'#eab308'),(74,98,'#ef4444')]:
+            ax.add_patch(FancyBboxPatch((x0,by-0.9),x1-x0,1.8,boxstyle='round,pad=0,rounding_size=0.9',fc=col,ec='none'))
+        X=lambda v:2+(v+6)/12*96
+        ax.plot([50,50],[by-1.3,by+1.3],color='black',lw=1,alpha=.5)
+        for v in (-4,4):
+            ax.plot([X(v),X(v)],[by-1.6,by+1.6],color='white',lw=4,solid_capstyle='round')
+            ax.plot([X(v),X(v)],[by-1.6,by+1.6],color='#334155',lw=1.2)
+        bx=max(2,min(98,X(bias)))
+        ax.plot(bx,by,'o',ms=13,mfc='#dc2626',mec='white',mew=2.2,zorder=5)
+        ax.plot(bx,by,'o',ms=13,mfc='none',mec='#7f1d1d',mew=0.8,zorder=6)
+        for v,val in [(-4,a),(-3,b),(3,c),(4,d)]:
+            ax.text(X(v),by-3.4,fmt(val),fontsize=9,ha='center',color='#64748b')
+        y-=14.5
     os.makedirs('charts',exist_ok=True)
     fig.savefig('charts/bias.png',bbox_inches='tight'); plt.close(fig)
     print(json.dumps(rows,ensure_ascii=False))
