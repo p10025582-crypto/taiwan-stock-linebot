@@ -1,6 +1,8 @@
 import os
 import re
 import sys
+import csv
+import io
 import json
 import time
 import requests
@@ -455,6 +457,50 @@ def get_histock_three_and_futures_5days():
     except Exception as e:
         print(f"HiStock 現貨/期貨抓取異常: {e}")
     return inst_map, inst_num_map, futures_map, futures_num_map
+
+def get_taifex_foreign_oi_5days():
+    """期交所官方 CSV：外資臺股期貨未平倉多空淨額（口）。
+
+    HiStock 期貨表更新常落後（2026-12-28 17:52 仍停在 12/24，
+    害圖卡把當日淨空單畫成 0），故淨空單以期交所官方為主、
+    HiStock 補缺。官方約 15:40 公布，17:40 推播前應已齊全。
+    """
+    futures_map = {}
+    futures_num_map = {}
+    try:
+        today = get_tw_now().date()
+        start = today - datetime.timedelta(days=14)
+        res = requests.post(
+            "https://www.taifex.com.tw/cht/3/futContractsDateDown",
+            data={
+                "queryStartDate": start.strftime("%Y/%m/%d"),
+                "queryEndDate": today.strftime("%Y/%m/%d"),
+                "commodityId": "TXF",
+            },
+            headers={"User-Agent": "Mozilla/5.0"},
+            timeout=20,
+        )
+        if res.status_code == 200:
+            text = res.content.decode("big5", errors="ignore")
+            for row in csv.reader(io.StringIO(text)):
+                # 日期,商品名稱,身份別,...,多空未平倉口數淨額(第14欄)
+                if len(row) >= 14 and "外資" in row[2]:
+                    parts = row[0].strip().split("/")
+                    if len(parts) != 3:
+                        continue
+                    m_d = f"{int(parts[1]):02d}/{int(parts[2]):02d}"
+                    try:
+                        net_oi = int(row[13].replace(",", "").strip())
+                    except ValueError:
+                        continue
+                    futures_num_map[m_d] = net_oi
+                    if net_oi < 0:
+                        futures_map[m_d] = f"空單:{abs(net_oi):,}口"
+                    else:
+                        futures_map[m_d] = f"多單:{net_oi:,}口"
+    except Exception as e:
+        print(f"期交所外資未平倉抓取異常: {e}")
+    return futures_map, futures_num_map
 
 def _parse_md_from_any_date_str(d_str):
     """相容 '20261130'、'1151130'、'115/11/30'、'2026-11-30' 等各種日期格式，統一轉為 'MM/DD'"""
@@ -917,7 +963,11 @@ def generate_dashboard_chart(twse_days_list, turnover_map, inst_num_map, fx_raw_
     max_v5 = max(vals5) if vals5 else 100000
     ax5.set_xlim(0, max_v5 * 1.42)
     for bar, d in zip(bars5, days_rev):
-        raw_f = futures_num_map.get(d, 0)
+        if d not in futures_num_map:
+            # 抓不到就明說待公布，不要用 0 充數誤導
+            ax5.text(max_v5 * 0.02, bar.get_y() + bar.get_height()/2, "待公布", va="center", ha="left", color=TEXT_DARK, fontsize=9.5, fontweight="bold")
+            continue
+        raw_f = futures_num_map[d]
         label_f = f"空 {abs(raw_f):,}口" if raw_f <= 0 else f"多 {raw_f:,}口"
         ax5.text(abs(raw_f) + max_v5 * 0.02, bar.get_y() + bar.get_height()/2, label_f, va="center", ha="left", color=TEXT_DARK, fontsize=9.5, fontweight="bold")
 
@@ -1149,6 +1199,11 @@ def prepare_data_and_chart():
     otc_info = get_otc_index_today()
     fx_map, fx_raw_map = get_taifex_fx_rate_5days()
     inst_map, inst_num_map, futures_map, futures_num_map = get_histock_three_and_futures_5days()
+    # 淨空單以期交所官方為主（HiStock 期貨表常落後），HiStock 只補官方缺的日期
+    taifex_futures_map, taifex_futures_num_map = get_taifex_foreign_oi_5days()
+    for d, v in taifex_futures_num_map.items():
+        futures_num_map[d] = v
+        futures_map[d] = taifex_futures_map[d]
     margin_days, tse_margin, otc_margin = get_margin_balance_5days()
     tse_buy, tse_sell = get_tse_market_rankings()
     otc_buy, otc_sell = get_otc_market_rankings()
@@ -1191,7 +1246,7 @@ def prepare_data_and_chart():
     msg += "🎯【近5日台指期外資未平倉淨空單】\n"
     msg += "─" * 22 + "\n"
     for d in twse_days_list:
-        foreign_label = futures_map.get(d, "已結算")
+        foreign_label = futures_map.get(d, "待公布")
         msg += f"{d} {foreign_label}\n"
     msg += "─" * 22 + "\n\n"
 
