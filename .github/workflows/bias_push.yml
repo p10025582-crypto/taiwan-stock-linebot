@@ -1,0 +1,38 @@
+name: Bias Position LINE Push
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '30 1 * * 1-5'
+    - cron: '0 2 * * 1-5'
+    - cron: '0 3 * * 1-5'
+    - cron: '0 4 * * 1-5'
+permissions:
+  contents: write
+jobs:
+  bias:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install deps and fonts
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y fonts-noto-cjk
+          pip install requests matplotlib
+      - name: Render bias image
+        run: python bias_push.py
+      - name: Commit image
+        run: |
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git config user.name "github-actions[bot]"
+          git add charts/bias.png
+          git diff --staged --quiet || git commit -m "chore: bias position image"
+          git push
+          echo "SHA=$(git rev-parse HEAD)" >> $GITHUB_ENV
+      - name: Push to LINE
+        env:
+          LINE_CHANNEL_ACCESS_TOKEN: ${{ secrets.LINE_CHANNEL_ACCESS_TOKEN }}
+        run: |
+          python -c "import bias_push,os; bias_push.push_image(f\"https://raw.githubusercontent.com/p10025582-crypto/taiwan-stock-linebot/{os.environ['SHA']}/charts/bias.png\")"
