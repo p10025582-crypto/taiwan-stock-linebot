@@ -108,9 +108,9 @@ def main():
         ax.text(98,y+0.6,f'現價 {fmt(p)}　乖離 {bias:.2f}%',fontsize=11,ha='right',va='center',
                 bbox=dict(boxstyle='round,pad=0.3',fc='#f1f5f9',ec='#cbd5e1'))
         by=y-4.2
-        for x0,x1,col in [(2,21.6,'#22c55e'),(21.6,78.4,'#eab308'),(78.4,98,'#ef4444')]:
+        for x0,x1,col in [(2,26,'#22c55e'),(26,74,'#eab308'),(74,98,'#ef4444')]:
             ax.add_patch(FancyBboxPatch((x0,by-0.9),x1-x0,1.8,boxstyle='round,pad=0,rounding_size=0.9',fc=col,ec='none'))
-        X=lambda v:2+(v+5)/10*96
+        X=lambda v:2+(v+6)/12*96
         ax.plot([50,50],[by-1.3,by+1.3],color='black',lw=1,alpha=.5)
         for v in (-4,4):
             ax.plot([X(v),X(v)],[by-1.6,by+1.6],color='white',lw=4,solid_capstyle='round')
