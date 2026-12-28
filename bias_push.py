@@ -31,7 +31,7 @@ def mis(code):
     sym='^TWII' if code=='tse_t00.tw' else code[4:-3]+'.TW'
     j=requests.get(f'https://query1.finance.yahoo.com/v8/finance/chart/{sym}?interval=1m&range=1d',headers=H,timeout=15).json()
     return float(j['chart']['result'][0]['meta']['regularMarketPrice'])
-def fmt(v): return f'{v:,.0f}' if v>=1000 else f'{v:.2f}'
+def fmt(v): return f'{v:,.0f}' if v>=100 else f'{v:.2f}'
 def main():
     now=datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=8)))
     wd='一二三四五六日'[now.weekday()]
@@ -45,8 +45,15 @@ def main():
     ax.text(2,97,f'乖離相對位置｜{now:%m/%d}（{wd}）{now:%H:%M} 版本',fontsize=15,weight='bold',va='top')
     y=90
     for name,p,bias,a,b,c,d in rows:
-        trig=' [觸發]' if abs(bias)>=3 else ''
-        ax.text(2,y,f'{name}{trig}',fontsize=12,weight='bold',va='center')
+        ax.text(2,y,name,fontsize=12,weight='bold',va='center')
+        if abs(bias)>=3:
+            # bell icon badge (drawn, no emoji font needed)
+            bx=2+len(name)*3.4+2
+            ax.add_patch(FancyBboxPatch((bx,y-1.5),6,3,boxstyle='round,pad=0,rounding_size=1.5',fc='#ef4444',ec='none'))
+            cx=bx+3
+            ax.plot([cx-0.9,cx-0.7,cx-0.35,cx+0.35,cx+0.7,cx+0.9],[y-0.55,y+0.35,y+0.85,y+0.85,y+0.35,y-0.55],color='white',lw=1.6,solid_capstyle='round')
+            ax.plot([cx-1.05,cx+1.05],[y-0.7,y-0.7],color='white',lw=1.6,solid_capstyle='round')
+            ax.plot(cx,y-1.05,'o',ms=2.5,mfc='white',mec='white')
         ax.text(98,y,f'現價 {fmt(p)}　乖離 {bias:.2f}%',fontsize=11,ha='right',va='center',
                 bbox=dict(boxstyle='round,pad=0.35',fc='#f1f5f9',ec='#cbd5e1'))
         by=y-3.2
