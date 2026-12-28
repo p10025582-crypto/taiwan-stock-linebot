@@ -14,10 +14,10 @@ ITEMS=[('加權指數','tse_t00.tw',None),('00991A','tse_00991A.tw','00991A'),('
 def prev4(stock):
     if stock is None:
         j=requests.get('https://www.twse.com.tw/rwd/zh/afterTrading/FMTQIK?response=json',headers=H,timeout=20).json()
-        rows=j['data'][-4:]; return sum(float(r[4].replace(',','')) for r in rows)
+        rows=j['data'][-4:]; v=[float(r[4].replace(',','')) for r in rows]; return sum(v),v[-1]
     now=datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=8)))
     j=requests.get(f'https://www.twse.com.tw/rwd/zh/afterTrading/STOCK_DAY?response=json&date={now:%Y%m01}&stockNo={stock}',headers=H,timeout=20).json()
-    rows=j['data'][-4:]; return sum(float(r[6].replace(',','')) for r in rows)
+    rows=j['data'][-4:]; v=[float(r[6].replace(',','')) for r in rows]; return sum(v),v[-1]
 def mis(code):
     for _ in range(3):
         try:
@@ -34,9 +34,18 @@ def mis(code):
 def fmt(v): return f'{v:,.0f}' if v>=100 else f'{v:.2f}'
 def is_trading_day():
     # 休市防呆：cron-job 不知道台股休市，假日也會觸發。
-    # 以證交所 MIS 加權指數報價日期為準，不是今天就視為休市不推；
-    # MIS 抓不到時退回平日判斷，避免誤擋正常交易日。
+    # 以證交所休市行事曆為準（08:00 開盤前也適用）；抓不到退回 MIS 報價日期。
     now=datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=8)))
+    if now.weekday()>=5: return False
+    try:
+        roc=f'{now.year-1911}{now:%m%d}'
+        j=requests.get('https://openapi.twse.com.tw/v1/holidaySchedule/holidaySchedule',headers=H,timeout=15).json()
+        for e in j:
+            if e.get('Date')==roc and ('放假' in e.get('Description','') or '無交易' in e.get('Description','')):
+                return False
+        return True
+    except Exception:
+        pass
     try:
         j=SESS.get('https://mis.twse.com.tw/stock/api/getStockInfo.jsp?ex_ch=tse_t00.tw&json=1&delay=0',headers=H,timeout=15).json()
         d=str(j['msgArray'][0].get('d',''))
@@ -44,7 +53,33 @@ def is_trading_day():
             return d==now.strftime('%Y%m%d')
     except Exception:
         pass
-    return now.weekday()<5
+    return True
+def trigger_main():
+    if not is_trading_day():
+        print('休市日，跳過產圖'); return
+    now=datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=8)))
+    wd='一二三四五六日'[now.weekday()]
+    rows=[]
+    for name,code,stock in ITEMS:
+        S,last=prev4(stock)
+        rows.append((name,last,S*0.26263,S*0.2594,S*0.2407,S*0.23762))
+    fig,ax=plt.subplots(figsize=(7.2,4.6),dpi=200)
+    ax.set_xlim(0,100); ax.set_ylim(0,100); ax.axis('off')
+    ax.text(2,97,f'乖離觸發價｜{now:%m/%d}（{wd}）{now:%H:%M} 版本',fontsize=15,weight='bold',va='top')
+    cols=[('標的',2,'left'),('昨收',34,'right'),('+4%',52,'right'),('+3%',68,'right'),('-3%',84,'right'),('-4%',98,'right')]
+    y=86
+    for t,x,ha in cols: ax.text(x,y,t,fontsize=11,weight='bold',ha=ha,color='#475569')
+    ax.plot([2,98],[y-3,y-3],color='#cbd5e1',lw=1)
+    y-=11
+    for r in rows:
+        vals=[r[0]]+[fmt(v) for v in r[1:]]
+        for (t,x,ha),v in zip(cols,vals):
+            ax.text(x,y,v,fontsize=12,ha=ha,weight='bold' if ha=='left' else 'normal')
+        y-=12.5
+    ax.text(2,y+2,'盤中碰到 +3%/+4% 或 -3%/-4% 即達該乖離',fontsize=10,color='#64748b')
+    os.makedirs('charts',exist_ok=True)
+    fig.savefig('charts/bias.png',bbox_inches='tight'); plt.close(fig)
+    print(json.dumps(rows,ensure_ascii=False))
 def main():
     if not is_trading_day():
         print('休市日，跳過產圖')
@@ -53,7 +88,7 @@ def main():
     wd='一二三四五六日'[now.weekday()]
     rows=[]
     for name,code,stock in ITEMS:
-        S=prev4(stock); p=mis(code)
+        S,_last=prev4(stock); p=mis(code)
         bias=(p-(S+p)/5)/((S+p)/5)*100
         rows.append((name,p,bias,S*0.23762,S*0.2407,S*0.2594,S*0.26263))
     fig,ax=plt.subplots(figsize=(7.2,6.4),dpi=200)
@@ -89,7 +124,8 @@ def main():
     os.makedirs('charts',exist_ok=True)
     fig.savefig('charts/bias.png',bbox_inches='tight'); plt.close(fig)
     print(json.dumps(rows,ensure_ascii=False))
-if __name__=='__main__': main()
+if __name__=='__main__':
+    trigger_main() if os.environ.get('MODE')=='trigger' else main()
 
 def push_image(url):
     if not is_trading_day():
