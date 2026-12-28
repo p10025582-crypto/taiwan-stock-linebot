@@ -45,18 +45,18 @@ def main():
     ax.text(2,97,f'乖離相對位置｜{now:%m/%d}（{wd}）{now:%H:%M} 版本',fontsize=15,weight='bold',va='top')
     y=90
     for name,p,bias,a,b,c,d in rows:
-        ax.text(2,y,name,fontsize=12,weight='bold',va='center')
+        ax.text(2,y+0.6,name,fontsize=12,weight='bold',va='center')
         if abs(bias)>=3:
             # bell icon badge (drawn, no emoji font needed)
             bx=2+len(name)*3.4+2
-            ax.add_patch(FancyBboxPatch((bx,y-1.5),6,3,boxstyle='round,pad=0,rounding_size=1.5',fc='#ef4444',ec='none'))
+            ax.add_patch(FancyBboxPatch((bx,y-0.9),6,3,boxstyle='round,pad=0,rounding_size=1.5',fc='#ef4444',ec='none'))
             cx=bx+3
-            ax.plot([cx-0.9,cx-0.7,cx-0.35,cx+0.35,cx+0.7,cx+0.9],[y-0.55,y+0.35,y+0.85,y+0.85,y+0.35,y-0.55],color='white',lw=1.6,solid_capstyle='round')
-            ax.plot([cx-1.05,cx+1.05],[y-0.7,y-0.7],color='white',lw=1.6,solid_capstyle='round')
-            ax.plot(cx,y-1.05,'o',ms=2.5,mfc='white',mec='white')
-        ax.text(98,y,f'現價 {fmt(p)}　乖離 {bias:.2f}%',fontsize=11,ha='right',va='center',
-                bbox=dict(boxstyle='round,pad=0.35',fc='#f1f5f9',ec='#cbd5e1'))
-        by=y-3.2
+            ax.plot([cx-0.9,cx-0.7,cx-0.35,cx+0.35,cx+0.7,cx+0.9],[y+0.05,y+0.95,y+1.45,y+1.45,y+0.95,y+0.05],color='white',lw=1.6,solid_capstyle='round')
+            ax.plot([cx-1.05,cx+1.05],[y-0.1,y-0.1],color='white',lw=1.6,solid_capstyle='round')
+            ax.plot(cx,y-0.45,'o',ms=2.5,mfc='white',mec='white')
+        ax.text(98,y+0.6,f'現價 {fmt(p)}　乖離 {bias:.2f}%',fontsize=11,ha='right',va='center',
+                bbox=dict(boxstyle='round,pad=0.3',fc='#f1f5f9',ec='#cbd5e1'))
+        by=y-4.2
         for x0,x1,col in [(2,21.6,'#22c55e'),(21.6,78.4,'#eab308'),(78.4,98,'#ef4444')]:
             ax.add_patch(FancyBboxPatch((x0,by-0.9),x1-x0,1.8,boxstyle='round,pad=0,rounding_size=0.9',fc=col,ec='none'))
         X=lambda v:2+(v+5)/10*96
