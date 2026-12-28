@@ -32,7 +32,23 @@ def mis(code):
     j=requests.get(f'https://query1.finance.yahoo.com/v8/finance/chart/{sym}?interval=1m&range=1d',headers=H,timeout=15).json()
     return float(j['chart']['result'][0]['meta']['regularMarketPrice'])
 def fmt(v): return f'{v:,.0f}' if v>=100 else f'{v:.2f}'
+def is_trading_day():
+    # 休市防呆：cron-job 不知道台股休市，假日也會觸發。
+    # 以證交所 MIS 加權指數報價日期為準，不是今天就視為休市不推；
+    # MIS 抓不到時退回平日判斷，避免誤擋正常交易日。
+    now=datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=8)))
+    try:
+        j=SESS.get('https://mis.twse.com.tw/stock/api/getStockInfo.jsp?ex_ch=tse_t00.tw&json=1&delay=0',headers=H,timeout=15).json()
+        d=str(j['msgArray'][0].get('d',''))
+        if len(d)==8:
+            return d==now.strftime('%Y%m%d')
+    except Exception:
+        pass
+    return now.weekday()<5
 def main():
+    if not is_trading_day():
+        print('休市日，跳過產圖')
+        return
     now=datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=8)))
     wd='一二三四五六日'[now.weekday()]
     rows=[]
@@ -76,6 +92,9 @@ def main():
 if __name__=='__main__': main()
 
 def push_image(url):
+    if not is_trading_day():
+        print('休市日，跳過 LINE 推播')
+        return
     r=requests.post('https://api.line.me/v2/bot/message/push',
         headers={'Authorization':f'Bearer {TOKEN}','Content-Type':'application/json'},
         json={'to':USER_ID,'messages':[{'type':'image','originalContentUrl':url,'previewImageUrl':url}]},timeout=20)
