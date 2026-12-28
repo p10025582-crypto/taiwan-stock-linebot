@@ -1,0 +1,73 @@
+import os, json, datetime, requests
+import matplotlib
+matplotlib.use('Agg')
+import matplotlib.pyplot as plt
+from matplotlib.patches import FancyBboxPatch
+plt.rcParams['font.family'] = ['Noto Sans CJK TC','DejaVu Sans']
+TOKEN=os.environ.get('LINE_CHANNEL_ACCESS_TOKEN','')
+USER_ID='Ud46001f5e704a017899868d2204d59c0'
+H={'User-Agent':'Mozilla/5.0','Referer':'https://mis.twse.com.tw/stock/fibest.jsp'}
+SESS=requests.Session()
+try: SESS.get('https://mis.twse.com.tw/stock/index.jsp',headers=H,timeout=15)
+except Exception: pass
+ITEMS=[('加權指數','tse_t00.tw',None),('00991A','tse_00991A.tw','00991A'),('00981A','tse_00981A.tw','00981A'),('台積電','tse_2330.tw','2330'),('台達電','tse_2308.tw','2308'),('聯發科','tse_2454.tw','2454')]
+def prev4(stock):
+    if stock is None:
+        j=requests.get('https://www.twse.com.tw/rwd/zh/afterTrading/FMTQIK?response=json',headers=H,timeout=20).json()
+        rows=j['data'][-4:]; return sum(float(r[4].replace(',','')) for r in rows)
+    now=datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=8)))
+    j=requests.get(f'https://www.twse.com.tw/rwd/zh/afterTrading/STOCK_DAY?response=json&date={now:%Y%m01}&stockNo={stock}',headers=H,timeout=20).json()
+    rows=j['data'][-4:]; return sum(float(r[6].replace(',','')) for r in rows)
+def mis(code):
+    for _ in range(3):
+        try:
+            j=SESS.get(f'https://mis.twse.com.tw/stock/api/getStockInfo.jsp?ex_ch={code}&json=1&delay=0',headers=H,timeout=15).json()
+            d=j['msgArray'][0]; z=d.get('z','-')
+            if z in ('-','',None):
+                z=d.get('b','-').split('_')[0]
+            return float(z)
+        except Exception:
+            continue
+    sym='^TWII' if code=='tse_t00.tw' else code[4:-3]+'.TW'
+    j=requests.get(f'https://query1.finance.yahoo.com/v8/finance/chart/{sym}?interval=1m&range=1d',headers=H,timeout=15).json()
+    return float(j['chart']['result'][0]['meta']['regularMarketPrice'])
+def fmt(v): return f'{v:,.0f}' if v>=1000 else f'{v:.2f}'
+def main():
+    now=datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=8)))
+    wd='一二三四五六日'[now.weekday()]
+    rows=[]
+    for name,code,stock in ITEMS:
+        S=prev4(stock); p=mis(code)
+        bias=(p-(S+p)/5)/((S+p)/5)*100
+        rows.append((name,p,bias,S*0.23762,S*0.2407,S*0.2594,S*0.26263))
+    fig,ax=plt.subplots(figsize=(7.2,6.4),dpi=200)
+    ax.set_xlim(0,100); ax.set_ylim(0,100); ax.axis('off')
+    ax.text(2,97,f'乖離相對位置｜{now:%m/%d}（{wd}）{now:%H:%M} 版本',fontsize=15,weight='bold',va='top')
+    y=90
+    for name,p,bias,a,b,c,d in rows:
+        trig=' [觸發]' if abs(bias)>=3 else ''
+        ax.text(2,y,f'{name}{trig}',fontsize=12,weight='bold',va='center')
+        ax.text(98,y,f'現價 {fmt(p)}　乖離 {bias:.2f}%',fontsize=11,ha='right',va='center',
+                bbox=dict(boxstyle='round,pad=0.35',fc='#f1f5f9',ec='#cbd5e1'))
+        by=y-3.2
+        for x0,x1,col in [(2,21.6,'#22c55e'),(21.6,78.4,'#eab308'),(78.4,98,'#ef4444')]:
+            ax.add_patch(FancyBboxPatch((x0,by-0.9),x1-x0,1.8,boxstyle='round,pad=0,rounding_size=0.9',fc=col,ec='none'))
+        X=lambda v:2+(v+5)/10*96
+        ax.plot([50,50],[by-1.3,by+1.3],color='black',lw=1,alpha=.5)
+        for v in (-4,4): ax.plot(X(v),by,'o',ms=7,mfc='white',mec='#666')
+        bx=max(2,min(98,X(bias)))
+        ax.plot([bx,bx],[by-1.6,by+1.6],color='white',lw=5,solid_capstyle='round')
+        ax.plot([bx,bx],[by-1.6,by+1.6],color='black',lw=1)
+        for v,val in [(-4,a),(-3,b),(3,c),(4,d)]:
+            ax.text(X(v),by-3.4,fmt(val),fontsize=9,ha='center',color='#64748b')
+        y-=14.5
+    os.makedirs('charts',exist_ok=True)
+    fig.savefig('charts/bias.png',bbox_inches='tight'); plt.close(fig)
+    print(json.dumps(rows,ensure_ascii=False))
+if __name__=='__main__': main()
+
+def push_image(url):
+    r=requests.post('https://api.line.me/v2/bot/message/push',
+        headers={'Authorization':f'Bearer {TOKEN}','Content-Type':'application/json'},
+        json={'to':USER_ID,'messages':[{'type':'image','originalContentUrl':url,'previewImageUrl':url}]},timeout=20)
+    print('LINE push',r.status_code,r.text[:200])
