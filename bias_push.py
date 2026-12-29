@@ -1,4 +1,4 @@
-import os, json, datetime, requests
+import os, json, datetime, time, requests
 import matplotlib
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt
@@ -11,12 +11,23 @@ SESS=requests.Session()
 try: SESS.get('https://mis.twse.com.tw/stock/index.jsp',headers=H,timeout=15)
 except Exception: pass
 ITEMS=[('加權指數','tse_t00.tw',None),('00991A','tse_00991A.tw','00991A'),('00981A','tse_00981A.tw','00981A'),('台積電','tse_2330.tw','2330'),('台達電','tse_2308.tw','2308'),('聯發科','tse_2454.tw','2454')]
+
+def get_json(url,timeout=20):
+    # 證交所偶爾逾時：重試 3 次（間隔 5/10 秒）再放棄
+    last=None
+    for i in range(3):
+        try:
+            return requests.get(url,headers=H,timeout=timeout).json()
+        except Exception as e:
+            last=e
+            if i<2: time.sleep(5*(i+1))
+    raise last
 def prev4(stock):
     if stock is None:
-        j=requests.get('https://www.twse.com.tw/rwd/zh/afterTrading/FMTQIK?response=json',headers=H,timeout=20).json()
+        j=get_json('https://www.twse.com.tw/rwd/zh/afterTrading/FMTQIK?response=json')
         rows=j['data'][-4:]; v=[float(r[4].replace(',','')) for r in rows]; return sum(v),v[-1]
     now=datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=8)))
-    j=requests.get(f'https://www.twse.com.tw/rwd/zh/afterTrading/STOCK_DAY?response=json&date={now:%Y%m01}&stockNo={stock}',headers=H,timeout=20).json()
+    j=get_json(f'https://www.twse.com.tw/rwd/zh/afterTrading/STOCK_DAY?response=json&date={now:%Y%m01}&stockNo={stock}')
     rows=j['data'][-4:]; v=[float(r[6].replace(',','')) for r in rows]; return sum(v),v[-1]
 def mis(code):
     for _ in range(3):
@@ -39,7 +50,7 @@ def is_trading_day():
     if now.weekday()>=5: return False
     try:
         roc=f'{now.year-1911}{now:%m%d}'
-        j=requests.get('https://openapi.twse.com.tw/v1/holidaySchedule/holidaySchedule',headers=H,timeout=15).json()
+        j=get_json('https://openapi.twse.com.tw/v1/holidaySchedule/holidaySchedule',timeout=15)
         for e in j:
             if e.get('Date')==roc and ('放假' in e.get('Description','') or '無交易' in e.get('Description','')):
                 return False
