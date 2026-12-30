@@ -10,6 +10,7 @@ H={'User-Agent':'Mozilla/5.0','Referer':'https://mis.twse.com.tw/stock/fibest.js
 SESS=requests.Session()
 try: SESS.get('https://mis.twse.com.tw/stock/index.jsp',headers=H,timeout=15)
 except Exception: pass
+ITEMS_1230_EXTRA=[('欣興','tse_3037.tw','3037')]  # 只在 12:30 時段加入
 ITEMS=[('加權指數','tse_t00.tw',None),('00991A','tse_00991A.tw','00991A'),('00981A','tse_00981A.tw','00981A'),('台積電','tse_2330.tw','2330'),('台達電','tse_2308.tw','2308'),('聯發科','tse_2454.tw','2454'),('大立光','tse_3008.tw','3008')]
 
 def get_json(url,timeout=20):
@@ -114,12 +115,13 @@ def main():
         return
     now=datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=8)))
     wd='一二三四五六日'[now.weekday()]
+    items=ITEMS+ITEMS_1230_EXTRA if now.hour==12 else ITEMS
     rows=[]
-    for name,code,stock in ITEMS:
+    for name,code,stock in items:
         S,_last=prev4(stock); p=mis(code)
         bias=(p-(S+p)/5)/((S+p)/5)*100
         rows.append((name,p,bias,S*0.23762,S*0.2407,S*0.2594,S*0.26263))
-    fig,ax=plt.subplots(figsize=(7.2,7.0),dpi=200)
+    fig,ax=plt.subplots(figsize=(7.2,7.6 if len(rows)>7 else 7.0),dpi=200)
     ax.set_xlim(0,100); ax.set_ylim(0,100); ax.axis('off')
     ax.text(2,97,f'乖離相對位置｜{now:%m/%d}（{wd}）{now:%H:%M} 版本',fontsize=15,weight='bold',va='top')
     y=90
@@ -148,7 +150,7 @@ def main():
         ax.plot(bx,by,'o',ms=13,mfc='none',mec='#7f1d1d',mew=0.8,zorder=6)
         for v,val in [(-4,a),(-3,b),(3,c),(4,d)]:
             ax.text(X(v),by-3.4,fmt(val),fontsize=9,ha='center',color='#64748b')
-        y-=12.8
+        y-=11.2 if len(rows)>7 else 12.8
     os.makedirs('charts',exist_ok=True)
     fig.savefig('charts/bias.png',bbox_inches='tight'); plt.close(fig)
     print(json.dumps(rows,ensure_ascii=False))
