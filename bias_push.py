@@ -161,7 +161,7 @@ def push_image(url):
     if not is_trading_day():
         print('休市日，跳過 LINE 推播')
         return
-    r=requests.post('https://api.line.me/v2/bot/message/push',
+    r=requests.post('https://api.line.me/v2/bot/message/broadcast',
         headers={'Authorization':f'Bearer {TOKEN}','Content-Type':'application/json'},
-        json={'to':USER_ID,'messages':[{'type':'image','originalContentUrl':url,'previewImageUrl':url}]},timeout=20)
+        json={'messages':[{'type':'image','originalContentUrl':url,'previewImageUrl':url}]},timeout=20)
     print('LINE push',r.status_code,r.text[:200])
