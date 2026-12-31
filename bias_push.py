@@ -81,7 +81,7 @@ def trigger_main():
     ax.text(2,97,f'乖離觸發價｜{now:%m/%d}（{wd}）{now:%H:%M} 版本',fontsize=15,weight='bold',va='top')
     y=90
     # 加權指數主軸：整列加框區隔
-    ax.add_patch(FancyBboxPatch((0.5,y-8.6),99,11.6,boxstyle='round,pad=0,rounding_size=1.2',fc='#eff6ff',ec='#2563eb',lw=1.6,zorder=0))
+    ax.add_patch(FancyBboxPatch((0.5,y-8.6),99,11.6,boxstyle='round,pad=0,rounding_size=1.2',fc='#fef3c7',ec='none',lw=0,zorder=0))
     for name,p,bias,a,b,c,d in rows:
         ax.text(2,y+0.6,name,fontsize=12,weight='bold',va='center')
         if abs(bias)>=3:
@@ -127,7 +127,7 @@ def main():
     ax.text(2,97,f'乖離相對位置｜{now:%m/%d}（{wd}）{now:%H:%M} 版本',fontsize=15,weight='bold',va='top')
     y=90
     # 加權指數主軸：整列加框區隔
-    ax.add_patch(FancyBboxPatch((0.5,y-8.6),99,11.6,boxstyle='round,pad=0,rounding_size=1.2',fc='#eff6ff',ec='#2563eb',lw=1.6,zorder=0))
+    ax.add_patch(FancyBboxPatch((0.5,y-8.6),99,11.6,boxstyle='round,pad=0,rounding_size=1.2',fc='#fef3c7',ec='none',lw=0,zorder=0))
     for name,p,bias,a,b,c,d in rows:
         ax.text(2,y+0.6,name,fontsize=12,weight='bold',va='center')
         if abs(bias)>=3:
