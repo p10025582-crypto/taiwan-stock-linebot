@@ -76,10 +76,12 @@ def trigger_main():
         S,last=prev4(stock)
         bias=(last-S/4)/(S/4)*100  # 昨收相對今日0%價的位置
         rows.append((name,last,bias,S*0.23762,S*0.2407,S*0.2594,S*0.26263))
-    fig,ax=plt.subplots(figsize=(7.2,8.2),dpi=200)
-    ax.set_xlim(0,100); ax.set_ylim(0,100); ax.axis('off')
+    fig,ax=plt.subplots(figsize=(7.2,10.4),dpi=200)
+    ax.set_xlim(0,100); ax.set_ylim(-7,100); ax.axis('off')
     ax.text(2,97,f'乖離觸發價｜{now:%m/%d}（{wd}）{now:%H:%M} 版本',fontsize=15,weight='bold',va='top')
     y=90
+    # 加權指數主軸：整列加框區隔
+    ax.add_patch(FancyBboxPatch((0.5,y-8.6),99,11.6,boxstyle='round,pad=0,rounding_size=1.2',fc='#eff6ff',ec='#2563eb',lw=1.6,zorder=0))
     for name,p,bias,a,b,c,d in rows:
         ax.text(2,y+0.6,name,fontsize=12,weight='bold',va='center')
         if abs(bias)>=3:
@@ -104,7 +106,7 @@ def trigger_main():
         ax.plot(bx,by,'o',ms=13,mfc='none',mec='#7f1d1d',mew=0.8,zorder=6)
         for v,val in [(-4,a),(-3,b),(3,c),(4,d)]:
             ax.text(X(v),by-3.4,fmt(val),fontsize=9,ha='center',color='#64748b')
-        y-=10.0
+        y-=10.8
     os.makedirs('charts',exist_ok=True)
     fig.savefig('charts/bias.png',bbox_inches='tight'); plt.close(fig)
     print(json.dumps(rows,ensure_ascii=False))
@@ -120,10 +122,12 @@ def main():
         S,_last=prev4(stock); p=mis(code)
         bias=(p-(S+p)/5)/((S+p)/5)*100
         rows.append((name,p,bias,S*0.23762,S*0.2407,S*0.2594,S*0.26263))
-    fig,ax=plt.subplots(figsize=(7.2,8.2),dpi=200)
-    ax.set_xlim(0,100); ax.set_ylim(0,100); ax.axis('off')
+    fig,ax=plt.subplots(figsize=(7.2,10.4),dpi=200)
+    ax.set_xlim(0,100); ax.set_ylim(-7,100); ax.axis('off')
     ax.text(2,97,f'乖離相對位置｜{now:%m/%d}（{wd}）{now:%H:%M} 版本',fontsize=15,weight='bold',va='top')
     y=90
+    # 加權指數主軸：整列加框區隔
+    ax.add_patch(FancyBboxPatch((0.5,y-8.6),99,11.6,boxstyle='round,pad=0,rounding_size=1.2',fc='#eff6ff',ec='#2563eb',lw=1.6,zorder=0))
     for name,p,bias,a,b,c,d in rows:
         ax.text(2,y+0.6,name,fontsize=12,weight='bold',va='center')
         if abs(bias)>=3:
@@ -149,7 +153,7 @@ def main():
         ax.plot(bx,by,'o',ms=13,mfc='none',mec='#7f1d1d',mew=0.8,zorder=6)
         for v,val in [(-4,a),(-3,b),(3,c),(4,d)]:
             ax.text(X(v),by-3.4,fmt(val),fontsize=9,ha='center',color='#64748b')
-        y-=10.0
+        y-=10.8
     os.makedirs('charts',exist_ok=True)
     fig.savefig('charts/bias.png',bbox_inches='tight'); plt.close(fig)
     print(json.dumps(rows,ensure_ascii=False))
